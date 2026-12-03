@@ -1,0 +1,239 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
+#include "../src/config.h"
+#include "../src/coreclr_hook.h"
+#include "../src/log.h"
+#include "../src/mono_hook.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_failures;
+
+static void check(const char *name, int cond)
+{
+    printf("%s\t%s\n", cond ? "PASS" : "FAIL", name);
+    if (!cond) {
+        g_failures++;
+    }
+}
+
+/* Mock filesystem table for deterministic path-rewriting tests */
+static const char *g_mock_paths[16];
+static int g_mock_count;
+
+static void reset_mock_paths(void)
+{
+    g_mock_count = 0;
+}
+
+static void add_mock_path(const char *p)
+{
+    if (g_mock_count < 16) {
+        g_mock_paths[g_mock_count++] = p;
+    }
+}
+
+static int mock_exists(const char *p)
+{
+    for (int i = 0; i < g_mock_count; i++) {
+        if (bh_strcasecmp(g_mock_paths[i], p) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Mock Mono API */
+static int g_mono_parse_called;
+static int g_mono_debug_called;
+static int g_mono_jit_called;
+static int g_mono_invoke_called;
+static char g_mono_last_opt[256];
+static char g_mono_last_asm[256];
+static char g_mono_domain_buf[16];
+static char g_mono_asm_buf[16];
+static char g_mono_img_buf[16];
+static char g_mono_class_buf[16];
+static char g_mono_method_buf[16];
+
+static void mock_jit_parse_options(int argc, char *argv[])
+{
+    g_mono_parse_called++;
+    if (argc > 0 && argv && argv[0]) {
+        snprintf(g_mono_last_opt, sizeof(g_mono_last_opt), "%s", argv[0]);
+    }
+}
+
+static void mock_debug_init(int fmt)
+{
+    g_mono_debug_called += fmt;
+}
+
+static bh_mono_domain *mock_jit_init_version(const char *name, const char *ver)
+{
+    (void)name;
+    (void)ver;
+    g_mono_jit_called++;
+    return g_mono_domain_buf;
+}
+
+static bh_mono_assembly *mock_domain_assembly_open(bh_mono_domain *dom, const char *path)
+{
+    (void)dom;
+    snprintf(g_mono_last_asm, sizeof(g_mono_last_asm), "%s", path);
+    return g_mono_asm_buf;
+}
+
+static bh_mono_image *mock_assembly_get_image(bh_mono_assembly *a)
+{
+    (void)a;
+    return g_mono_img_buf;
+}
+
+static bh_mono_class *mock_class_from_name(bh_mono_image *img, const char *ns, const char *name)
+{
+    (void)img;
+    if (strcmp(ns, "Doorstop") == 0 && strcmp(name, "Entrypoint") == 0) {
+        return g_mono_class_buf;
+    }
+    return NULL;
+}
+
+static bh_mono_method *mock_class_get_method_from_name(bh_mono_class *k, const char *name, int argc)
+{
+    (void)k;
+    if (strcmp(name, "Start") == 0 && argc == 0) {
+        return g_mono_method_buf;
+    }
+    return NULL;
+}
+
+static bh_mono_object *mock_runtime_invoke(bh_mono_method *m, void *obj, void **params, bh_mono_object **exc)
+{
+    (void)m;
+    (void)obj;
+    (void)params;
+    if (exc) {
+        *exc = NULL;
+    }
+    g_mono_invoke_called++;
+    return NULL;
+}
+
+int main(void)
+{
+    const char *tmp_ini = "bh_test_doorstop.ini";
+    const char *tmp_log = "bh_test.log";
+    bh_log_init(tmp_log);
+
+    /* 1. INI parsing (UTF-8 BOM + CRLF + comments) */
+    FILE *f = fopen(tmp_ini, "wb");
+    if (f) {
+        const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
+        fwrite(bom, 1, 3, f);
+        fprintf(f, "[General]\r\nenabled=true\r\ntarget_assembly=Mods\\ModTek\\lib\\ModTek.Preloader.dll\r\n");
+        fprintf(f, "# comment\r\n[UnityMono]\r\ndll_search_path_override=Mods\\ModTek\\lib\\mono472\\\r\n");
+        fprintf(f, "debug_enabled=true\r\ndebug_address=127.0.0.1:55559\r\ndebug_suspend=false\r\n");
+        fprintf(f, "[CoreCLR]\r\nplatform_lib_dir=coreclr10\r\n");
+        fclose(f);
+    }
+
+    bh_config cfg;
+    check("config-load-ok", bh_config_load(tmp_ini, &cfg) == 1);
+    check("config-enabled-true", cfg.enabled == 1);
+    check("config-target", strcmp(cfg.target_assembly, "Mods\\ModTek\\lib\\ModTek.Preloader.dll") == 0);
+    check("config-mono-search", strcmp(cfg.mono_dll_search_path, "Mods\\ModTek\\lib\\mono472\\") == 0);
+    check("config-mono-debug-on", cfg.mono_debug_enabled == 1);
+    check("config-mono-debug-addr", strcmp(cfg.mono_debug_address, "127.0.0.1:55559") == 0);
+    check("config-mono-debug-suspend", cfg.mono_debug_suspend == 0);
+    check("config-coreclr-subdir", strcmp(cfg.coreclr_platform_subdir, "coreclr10") == 0);
+
+    bh_config missing_cfg;
+    check("config-missing-defaults", bh_config_load("does_not_exist_bh.ini", &missing_cfg) == 0 && missing_cfg.enabled == 1);
+
+    /* 2. BCL filter */
+    check("bcl-system-dll", bh_is_bcl_dll("System.dll") == 1);
+    check("bcl-system-valuetuple", bh_is_bcl_dll("System.ValueTuple.dll") == 1);
+    check("bcl-microsoft", bh_is_bcl_dll("Microsoft.Win32.Primitives.dll") == 1);
+    check("bcl-netstandard", bh_is_bcl_dll("netstandard.dll") == 1);
+    check("bcl-mscorlib", bh_is_bcl_dll("mscorlib.dll") == 1);
+    check("non-bcl-harmony", bh_is_bcl_dll("0Harmony.dll") == 0);
+    check("non-bcl-game", bh_is_bcl_dll("Assembly-CSharp.dll") == 0);
+
+    /* 3. Mono path rewrite & jit_init invocation */
+    char *mono_path = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "C:\\Game\\Mods\\ModTek\\lib\\mono472", ';');
+    check("mono-assemblies-path-prepend", mono_path && strcmp(mono_path, "C:\\Game\\Mods\\ModTek\\lib\\mono472;C:\\Game\\BattleTech_Data\\Managed") == 0);
+    free(mono_path);
+
+    bh_mono_api api;
+    memset(&api, 0, sizeof(api));
+    api.jit_init_version = mock_jit_init_version;
+    api.jit_parse_options = mock_jit_parse_options;
+    api.debug_init = mock_debug_init;
+    api.domain_assembly_open = mock_domain_assembly_open;
+    api.assembly_get_image = mock_assembly_get_image;
+    api.class_from_name = mock_class_from_name;
+    api.class_get_method_from_name = mock_class_get_method_from_name;
+    api.runtime_invoke = mock_runtime_invoke;
+
+    void *dom = bh_mono_on_jit_init(&api, &cfg, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll", "Unity Root Domain", "v4.0.30319");
+    check("mono-jit-returned-domain", dom == g_mono_domain_buf);
+    check("mono-debugger-agent-option", g_mono_parse_called == 1 && strcmp(g_mono_last_opt, "--debugger-agent=transport=dt_socket,server=y,address=127.0.0.1:55559,suspend=n") == 0);
+    check("mono-debug-init-called", g_mono_debug_called == 1);
+    check("mono-doorstop-start-invoked", g_mono_invoke_called == 1 && strcmp(g_mono_last_asm, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll") == 0);
+
+    /* 4. CoreCLR platform dir resolution + APP_PATHS + TPA + post-init redirect */
+    reset_mock_paths();
+    add_mock_path("C:\\Game\\Mods\\ModTek\\lib\\coreclr10");
+    add_mock_path("C:\\Game\\Mods\\ModTek\\lib\\coreclr10\\0Harmony.dll");
+    add_mock_path("C:\\Game\\Mods\\ModTek\\lib\\0Harmony.dll");
+    add_mock_path("C:\\Game\\Mods\\ModTek\\lib\\netstandard.dll");
+    add_mock_path("C:\\Game\\Managed\\Assembly-CSharp.dll");
+    add_mock_path("C:\\Game\\Managed\\UnityEngine.CoreModule.dll");
+    add_mock_path("C:\\Game\\Managed\\System.Runtime.dll");
+    add_mock_path("C:\\Game\\Mods\\.modtek\\AssembliesShimmed\\Assembly-CSharp.dll");
+    add_mock_path("C:\\Game\\Mods\\.modtek\\AssembliesInjected\\Assembly-CSharp.dll");
+    add_mock_path("C:\\Game\\Mods\\.modtek\\AssembliesInjected\\UnityEngine.CoreModule.dll");
+
+    char plat[BH_MAX_PATH];
+    int found_plat = bh_coreclr_resolve_platform_dir("C:\\Game\\Mods\\ModTek\\lib", "coreclr10", '\\', mock_exists, plat, sizeof(plat));
+    check("coreclr-resolve-coreclr10", found_plat == 1 && strcmp(plat, "C:\\Game\\Mods\\ModTek\\lib\\coreclr10") == 0);
+
+    char *app_paths = bh_coreclr_rewrite_app_paths("C:\\Game\\Managed", plat, "C:\\Game\\Mods\\ModTek\\lib", ';');
+    check("coreclr-app-paths-order", app_paths && strcmp(app_paths, "C:\\Game\\Managed;C:\\Game\\Mods\\ModTek\\lib\\coreclr10;C:\\Game\\Mods\\ModTek\\lib") == 0);
+    free(app_paths);
+
+    const char *tpa_in = "C:\\Game\\Managed\\System.Runtime.dll;C:\\Game\\Managed\\netstandard.dll;C:\\Game\\Managed\\0Harmony.dll;C:\\Game\\Managed\\Assembly-CSharp.dll";
+    char *tpa_out = bh_coreclr_rewrite_tpa(tpa_in, "C:\\Game\\Managed\\", plat, "C:\\Game\\Mods\\ModTek\\lib", '\\', ';', 1, mock_exists);
+    check(
+        "coreclr-tpa-prefers-coreclr10-keeps-bcl",
+        tpa_out && strcmp(
+            tpa_out,
+            "C:\\Game\\Managed\\System.Runtime.dll;C:\\Game\\Managed\\netstandard.dll;C:\\Game\\Mods\\ModTek\\lib\\coreclr10\\0Harmony.dll;C:\\Game\\Managed\\Assembly-CSharp.dll"
+        ) == 0
+    );
+    free(tpa_out);
+
+    char redir[BH_MAX_PATH];
+    int r1 = bh_coreclr_redirect_managed_path("C:\\Game\\Managed\\Assembly-CSharp.dll", "C:\\Game\\Managed\\", "C:\\Game", '\\', 1, mock_exists, redir, sizeof(redir), "test");
+    check("coreclr-redirect-prefers-shimmed", r1 == 1 && strcmp(redir, "C:\\Game\\Mods\\.modtek\\AssembliesShimmed\\Assembly-CSharp.dll") == 0);
+
+    int r2 = bh_coreclr_redirect_managed_path("C:\\Game\\Managed\\UnityEngine.CoreModule.dll", "C:\\Game\\Managed\\", "C:\\Game", '\\', 1, mock_exists, redir, sizeof(redir), "test");
+    check("coreclr-redirect-falls-back-injected", r2 == 1 && strcmp(redir, "C:\\Game\\Mods\\.modtek\\AssembliesInjected\\UnityEngine.CoreModule.dll") == 0);
+
+    int r3 = bh_coreclr_redirect_managed_path("C:\\Game\\Managed\\System.Runtime.dll", "C:\\Game\\Managed\\", "C:\\Game", '\\', 1, mock_exists, redir, sizeof(redir), "test");
+    check("coreclr-redirect-skips-bcl", r3 == 0);
+
+    int r4 = bh_coreclr_redirect_managed_path("C:\\Game\\Managed\\NonExistent.dll", "C:\\Game\\Managed\\", "C:\\Game", '\\', 1, mock_exists, redir, sizeof(redir), "test");
+    check("coreclr-redirect-skips-missing-managed", r4 == 0);
+
+    remove(tmp_ini);
+    remove(tmp_log);
+
+    printf("RESULT %s (%d failures)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

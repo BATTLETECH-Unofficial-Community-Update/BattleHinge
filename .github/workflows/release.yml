@@ -1,0 +1,169 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: 'Archive version label for dry-run packaging'
+        required: false
+        default: 'dev'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and run Windows smoke + unit tests
+        shell: pwsh
+        run: ./tests/win_smoke.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: battlehinge-win-x64
+          path: build/win/winhttp.dll
+          if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build libbattlehinge.so and run unit + preload smoke tests
+        run: make -C src/posix test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: battlehinge-linux-x64
+          path: build/posix/libbattlehinge.so
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build universal2 libbattlehinge.dylib and run unit + preload smoke tests
+        run: make -C src/posix test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: battlehinge-macos-universal
+          path: build/posix/libbattlehinge.dylib
+          if-no-files-found: error
+
+  package-and-release:
+    needs: [ build-windows, build-linux, build-macos ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: battlehinge-win-x64
+          path: artifacts/win-x64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: battlehinge-linux-x64
+          path: artifacts/linux-x64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: battlehinge-macos-universal
+          path: artifacts/macos-universal
+
+      - name: Package release archives and SHA256SUMS
+        env:
+          INPUT_VERSION_LABEL: ${{ inputs.version_label }}
+        run: |
+          set -eu
+          test -s artifacts/win-x64/winhttp.dll
+          test -s artifacts/linux-x64/libbattlehinge.so
+          test -s artifacts/macos-universal/libbattlehinge.dylib
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="${INPUT_VERSION_LABEL:-dev}"
+            VER="$(printf '%s' "${VER}" | tr -cd 'A-Za-z0-9._-')"
+            VER="${VER:-dev}"
+          fi
+
+          rm -rf stage dist
+          mkdir -p stage/all/win-x64 stage/all/linux-x64 stage/all/macos-universal \
+                   stage/win-x64 stage/linux-x64 stage/macos-universal dist
+
+          cp artifacts/win-x64/winhttp.dll stage/all/win-x64/winhttp.dll
+          cp artifacts/linux-x64/libbattlehinge.so stage/all/linux-x64/libbattlehinge.so
+          cp artifacts/macos-universal/libbattlehinge.dylib stage/all/macos-universal/libbattlehinge.dylib
+          cp scripts/run.sh stage/all/run.sh
+          chmod +x stage/all/run.sh
+          cp doorstop_config.ini.example stage/all/doorstop_config.ini.example
+          cp LICENSE stage/all/LICENSE
+          cp README.md stage/all/README.md
+          (
+            cd stage/all
+            sha256sum \
+              win-x64/winhttp.dll \
+              linux-x64/libbattlehinge.so \
+              macos-universal/libbattlehinge.dylib \
+              run.sh \
+              doorstop_config.ini.example \
+              LICENSE \
+              README.md > SHA256SUMS.txt
+          )
+
+          cp artifacts/win-x64/winhttp.dll stage/win-x64/winhttp.dll
+          cp doorstop_config.ini.example stage/win-x64/doorstop_config.ini.example
+          cp LICENSE stage/win-x64/LICENSE
+          cp README.md stage/win-x64/README.md
+
+          cp artifacts/linux-x64/libbattlehinge.so stage/linux-x64/libbattlehinge.so
+          cp scripts/run.sh stage/linux-x64/run.sh
+          chmod +x stage/linux-x64/run.sh
+          cp doorstop_config.ini.example stage/linux-x64/doorstop_config.ini.example
+          cp LICENSE stage/linux-x64/LICENSE
+          cp README.md stage/linux-x64/README.md
+
+          cp artifacts/macos-universal/libbattlehinge.dylib stage/macos-universal/libbattlehinge.dylib
+          cp scripts/run.sh stage/macos-universal/run.sh
+          chmod +x stage/macos-universal/run.sh
+          cp doorstop_config.ini.example stage/macos-universal/doorstop_config.ini.example
+          cp LICENSE stage/macos-universal/LICENSE
+          cp README.md stage/macos-universal/README.md
+
+          DIST_DIR="${PWD}/dist"
+          (cd stage/all && zip -r "${DIST_DIR}/battlehinge_all_${VER}.zip" .)
+          (cd stage/win-x64 && zip -r "${DIST_DIR}/battlehinge_win_x64_${VER}.zip" .)
+          (cd stage/linux-x64 && zip -r "${DIST_DIR}/battlehinge_linux_x64_${VER}.zip" .)
+          (cd stage/macos-universal && zip -r "${DIST_DIR}/battlehinge_macos_universal_${VER}.zip" .)
+
+          (
+            cd dist
+            sha256sum *.zip > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: battlehinge-release-dist
+          path: dist/
+          if-no-files-found: error
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: 'dist/*.zip'
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "BattleHinge ${GITHUB_REF_NAME}" \
+            --generate-notes

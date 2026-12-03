@@ -1,0 +1,15 @@
+[General]
+enabled=true
+target_assembly=Mods\ModTek\lib\ModTek.Preloader.dll
+
+[UnityMono]
+# Overrides default Mono DLL search path (also lets Mono resolve the netstandard facade)
+dll_search_path_override=Mods\ModTek\lib\mono472\
+debug_enabled=false
+debug_address=127.0.0.1:55555
+debug_suspend=false
+
+[CoreCLR]
+# Subdirectory under target_assembly's folder containing CoreCLR-specific libs
+# (defaults to coreclr10, falling back to net10 if present)
+platform_lib_dir=coreclr10

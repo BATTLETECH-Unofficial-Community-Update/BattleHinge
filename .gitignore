@@ -1,0 +1,16 @@
+build/
+out/
+dist/
+*.obj
+*.o
+*.lib
+*.exp
+*.pdb
+*.exe
+*.dll
+*.so
+*.dylib
+proxy.asm
+proxy_names.h
+winhttp.def
+battlehinge.log
