@@ -9,6 +9,7 @@ typedef struct bh_config {
     int enabled;
     char target_assembly[BH_MAX_PATH];
     char mono_dll_search_path[BH_MAX_PATH];
+    char mono_dll_search_path_fallback[BH_MAX_PATH];
     int mono_debug_enabled;
     char mono_debug_address[128];
     int mono_debug_suspend;

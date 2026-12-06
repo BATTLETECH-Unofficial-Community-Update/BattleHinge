@@ -88,6 +88,7 @@ if [ -f "${BASEDIR}/doorstop_config.ini" ]; then
   v="$(read_ini_key General enabled)"; if [ -n "$v" ]; then export DOORSTOP_ENABLED="$(to_bool_01 "$v")"; fi
   v="$(read_ini_key General target_assembly)"; if [ -n "$v" ]; then export DOORSTOP_TARGET_ASSEMBLY="$(to_posix_slashes "$v")"; fi
   v="$(read_ini_key UnityMono dll_search_path_override)"; if [ -n "$v" ]; then export DOORSTOP_MONO_DLL_SEARCH_PATH_OVERRIDE="$(to_posix_slashes "$v")"; fi
+  v="$(read_ini_key UnityMono dll_search_path_fallback)"; if [ -n "$v" ]; then export BH_MONO_DLL_SEARCH_PATH_FALLBACK="$(to_posix_slashes "$v")"; fi
   v="$(read_ini_key UnityMono debug_enabled)"; if [ -n "$v" ]; then export DOORSTOP_MONO_DEBUG_ENABLED="$(to_bool_01 "$v")"; fi
   v="$(read_ini_key UnityMono debug_address)"; if [ -n "$v" ]; then export DOORSTOP_MONO_DEBUG_ADDRESS="$v"; fi
   v="$(read_ini_key UnityMono debug_suspend)"; if [ -n "$v" ]; then export DOORSTOP_MONO_DEBUG_SUSPEND="$(to_bool_01 "$v")"; fi

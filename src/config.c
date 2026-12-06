@@ -130,6 +130,7 @@ void bh_config_defaults(bh_config *cfg)
     cfg->enabled = 1;
     snprintf(cfg->target_assembly, sizeof(cfg->target_assembly), "%s", "Mods/ModTek/lib/ModTek.Preloader.dll");
     cfg->mono_dll_search_path[0] = '\0';
+    cfg->mono_dll_search_path_fallback[0] = '\0';
     cfg->mono_debug_enabled = 0;
     snprintf(cfg->mono_debug_address, sizeof(cfg->mono_debug_address), "%s", "127.0.0.1:55555");
     cfg->mono_debug_suspend = 0;
@@ -187,6 +188,8 @@ int bh_config_load(const char *ini_path, bh_config *cfg)
         } else if (bh_strcasecmp(section, "UnityMono") == 0) {
             if (bh_strcasecmp(key, "dll_search_path_override") == 0) {
                 snprintf(cfg->mono_dll_search_path, sizeof(cfg->mono_dll_search_path), "%s", val);
+            } else if (bh_strcasecmp(key, "dll_search_path_fallback") == 0) {
+                snprintf(cfg->mono_dll_search_path_fallback, sizeof(cfg->mono_dll_search_path_fallback), "%s", val);
             } else if (bh_strcasecmp(key, "debug_enabled") == 0) {
                 cfg->mono_debug_enabled = parse_bool(val, cfg->mono_debug_enabled);
             } else if (bh_strcasecmp(key, "debug_address") == 0 && val[0]) {
@@ -219,6 +222,9 @@ void bh_config_apply_env(bh_config *cfg)
     }
     if ((v = getenv("DOORSTOP_MONO_DLL_SEARCH_PATH_OVERRIDE")) != NULL && v[0]) {
         snprintf(cfg->mono_dll_search_path, sizeof(cfg->mono_dll_search_path), "%s", v);
+    }
+    if ((v = getenv("BH_MONO_DLL_SEARCH_PATH_FALLBACK")) != NULL && v[0]) {
+        snprintf(cfg->mono_dll_search_path_fallback, sizeof(cfg->mono_dll_search_path_fallback), "%s", v);
     }
     if ((v = getenv("DOORSTOP_MONO_DEBUG_ENABLED")) != NULL && v[0]) {
         cfg->mono_debug_enabled = parse_bool(v, cfg->mono_debug_enabled);

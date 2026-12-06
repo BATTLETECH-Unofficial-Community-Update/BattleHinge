@@ -136,7 +136,7 @@ int main(void)
         const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
         fwrite(bom, 1, 3, f);
         fprintf(f, "[General]\r\nenabled=true\r\ntarget_assembly=Mods\\ModTek\\lib\\ModTek.Preloader.dll\r\n");
-        fprintf(f, "# comment\r\n[UnityMono]\r\ndll_search_path_override=Mods\\ModTek\\lib\\mono472\\\r\n");
+        fprintf(f, "# comment\r\n[UnityMono]\r\ndll_search_path_override=Mods\\ModTek\\lib\\mono472\\\r\ndll_search_path_fallback=Mods\\ModTek\\lib\\mono472\\facades\\\r\n");
         fprintf(f, "debug_enabled=true\r\ndebug_address=127.0.0.1:55559\r\ndebug_suspend=false\r\n");
         fprintf(f, "[CoreCLR]\r\nplatform_lib_dir=coreclr10\r\n");
         fclose(f);
@@ -147,6 +147,7 @@ int main(void)
     check("config-enabled-true", cfg.enabled == 1);
     check("config-target", strcmp(cfg.target_assembly, "Mods\\ModTek\\lib\\ModTek.Preloader.dll") == 0);
     check("config-mono-search", strcmp(cfg.mono_dll_search_path, "Mods\\ModTek\\lib\\mono472\\") == 0);
+    check("config-mono-fallback", strcmp(cfg.mono_dll_search_path_fallback, "Mods\\ModTek\\lib\\mono472\\facades\\") == 0);
     check("config-mono-debug-on", cfg.mono_debug_enabled == 1);
     check("config-mono-debug-addr", strcmp(cfg.mono_debug_address, "127.0.0.1:55559") == 0);
     check("config-mono-debug-suspend", cfg.mono_debug_suspend == 0);
@@ -165,9 +166,40 @@ int main(void)
     check("non-bcl-game", bh_is_bcl_dll("Assembly-CSharp.dll") == 0);
 
     /* 3. Mono path rewrite & jit_init invocation */
-    char *mono_path = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "C:\\Game\\Mods\\ModTek\\lib\\mono472", ';');
+    char *mono_path = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "C:\\Game\\Mods\\ModTek\\lib\\mono472", NULL, ';');
     check("mono-assemblies-path-prepend", mono_path && strcmp(mono_path, "C:\\Game\\Mods\\ModTek\\lib\\mono472;C:\\Game\\BattleTech_Data\\Managed") == 0);
     free(mono_path);
+
+    char *mono_path_fb = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "", "C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades", ';');
+    check("mono-assemblies-path-fallback-only", mono_path_fb && strcmp(mono_path_fb, "C:\\Game\\BattleTech_Data\\Managed;C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades") == 0);
+    free(mono_path_fb);
+
+    char *mono_path_both = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "C:\\Game\\Mods\\ModTek\\lib\\mono472", "C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades", ';');
+    check("mono-assemblies-path-both", mono_path_both && strcmp(mono_path_both, "C:\\Game\\Mods\\ModTek\\lib\\mono472;C:\\Game\\BattleTech_Data\\Managed;C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades") == 0);
+    free(mono_path_both);
+
+    const char mono_ns_in[] = "C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0";
+    const char mono_ns_exp[] = "C:\\Game\\Mods\\ModTek\\lib\\mono472\0C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0";
+    char *mono_ns = bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "C:\\Game\\Mods\\ModTek\\lib\\mono472", NULL, ';');
+    check("mono-assemblies-path-null-sep-prepend", mono_ns && memcmp(mono_ns, mono_ns_exp, sizeof(mono_ns_exp)) == 0);
+    free(mono_ns);
+
+    const char mono_ns_fb_exp[] = "C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades\0";
+    char *mono_ns_fb = bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "", "C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades", ';');
+    check("mono-assemblies-path-null-sep-fallback-only", mono_ns_fb && memcmp(mono_ns_fb, mono_ns_fb_exp, sizeof(mono_ns_fb_exp)) == 0);
+    free(mono_ns_fb);
+
+    const char mono_ns_both_exp[] = "C:\\Game\\Mods\\ModTek\\lib\\mono472\0C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades\0";
+    char *mono_ns_both = bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "C:\\Game\\Mods\\ModTek\\lib\\mono472", "C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades", ';');
+    check("mono-assemblies-path-null-sep-both", mono_ns_both && memcmp(mono_ns_both, mono_ns_both_exp, sizeof(mono_ns_both_exp)) == 0);
+    free(mono_ns_both);
+
+    const char mono_ns_empty_exp[] = "C:\\Game\\Mods\\ModTek\\lib\\mono472\0";
+    char *mono_ns_empty = bh_mono_rewrite_assemblies_path_null_sep("", "C:\\Game\\Mods\\ModTek\\lib\\mono472", NULL, ';');
+    check("mono-assemblies-path-null-sep-empty", mono_ns_empty && memcmp(mono_ns_empty, mono_ns_empty_exp, sizeof(mono_ns_empty_exp)) == 0);
+    free(mono_ns_empty);
+
+    check("mono-assemblies-path-null-sep-noop", bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "", "", ';') == NULL);
 
     bh_mono_api api;
     memset(&api, 0, sizeof(api));

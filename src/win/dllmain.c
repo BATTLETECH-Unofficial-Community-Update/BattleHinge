@@ -229,20 +229,54 @@ static int hooked_coreclr_init(
     return rc;
 }
 
+static void resolve_win_mono_paths(char *override_abs, size_t ocap, char *fallback_abs, size_t fcap)
+{
+    override_abs[0] = '\0';
+    fallback_abs[0] = '\0';
+    if (g_cfg.mono_dll_search_path[0]) {
+        bh_join_path(override_abs, ocap, g_game_dir, g_cfg.mono_dll_search_path, '\\');
+    }
+    if (g_cfg.mono_dll_search_path_fallback[0]) {
+        bh_join_path(fallback_abs, fcap, g_game_dir, g_cfg.mono_dll_search_path_fallback, '\\');
+    }
+}
+
 static void hooked_mono_set_assemblies_path(const char *path)
 {
-    if (g_cfg.mono_dll_search_path[0]) {
-        char override_abs[BH_MAX_PATH];
-        bh_join_path(override_abs, sizeof(override_abs), g_game_dir, g_cfg.mono_dll_search_path, '\\');
-        char *combined = bh_mono_rewrite_assemblies_path(path, override_abs, ';');
-        if (combined) {
-            bh_log("mono_set_assemblies_path: prepend %s", override_abs);
-            g_mono_api.set_assemblies_path(combined);
-            free(combined);
-            return;
-        }
+    char override_abs[BH_MAX_PATH];
+    char fallback_abs[BH_MAX_PATH];
+    resolve_win_mono_paths(override_abs, sizeof(override_abs), fallback_abs, sizeof(fallback_abs));
+    char *combined = bh_mono_rewrite_assemblies_path(path, override_abs, fallback_abs, ';');
+    if (combined) {
+        bh_log(
+            "mono_set_assemblies_path: override=%s fallback=%s",
+            override_abs[0] ? override_abs : "(none)",
+            fallback_abs[0] ? fallback_abs : "(none)"
+        );
+        g_mono_api.set_assemblies_path(combined);
+        free(combined);
+        return;
     }
     g_mono_api.set_assemblies_path(path);
+}
+
+static void hooked_mono_set_assemblies_path_null_sep(const char *path)
+{
+    char override_abs[BH_MAX_PATH];
+    char fallback_abs[BH_MAX_PATH];
+    resolve_win_mono_paths(override_abs, sizeof(override_abs), fallback_abs, sizeof(fallback_abs));
+    char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, override_abs, fallback_abs, ';');
+    if (combined) {
+        bh_log(
+            "mono_set_assemblies_path_null_separated: override=%s fallback=%s",
+            override_abs[0] ? override_abs : "(none)",
+            fallback_abs[0] ? fallback_abs : "(none)"
+        );
+        g_mono_api.set_assemblies_path_null_sep(combined);
+        free(combined);
+        return;
+    }
+    g_mono_api.set_assemblies_path_null_sep(path);
 }
 
 static bh_mono_domain *hooked_mono_jit_init_version(const char *root_domain_name, const char *runtime_version)
@@ -271,6 +305,11 @@ static FARPROC WINAPI gpa_detour(HMODULE mod, LPCSTR name)
     if (strcmp(name, "mono_set_assemblies_path") == 0) {
         g_mono_api.set_assemblies_path = (bh_mono_set_assemblies_path_fn)p;
         return (FARPROC)hooked_mono_set_assemblies_path;
+    }
+
+    if (strcmp(name, "mono_set_assemblies_path_null_separated") == 0) {
+        g_mono_api.set_assemblies_path_null_sep = (bh_mono_set_assemblies_path_null_sep_fn)p;
+        return (FARPROC)hooked_mono_set_assemblies_path_null_sep;
     }
 
     if (strcmp(name, "mono_jit_init_version") == 0) {

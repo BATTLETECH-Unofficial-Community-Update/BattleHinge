@@ -326,6 +326,18 @@ static void populate_mono_api(void *handle)
     }
 }
 
+static void resolve_posix_mono_paths(char *override_abs, size_t ocap, char *fallback_abs, size_t fcap)
+{
+    override_abs[0] = '\0';
+    fallback_abs[0] = '\0';
+    if (g_cfg.mono_dll_search_path[0]) {
+        resolve_mono_override_dir(g_cfg.mono_dll_search_path, override_abs, ocap);
+    }
+    if (g_cfg.mono_dll_search_path_fallback[0]) {
+        resolve_mono_override_dir(g_cfg.mono_dll_search_path_fallback, fallback_abs, fcap);
+    }
+}
+
 static void bh_hooked_mono_set_assemblies_path(const char *path)
 {
     bh_posix_init();
@@ -335,18 +347,51 @@ static void bh_hooked_mono_set_assemblies_path(const char *path)
     if (!g_mono_api.set_assemblies_path) {
         return;
     }
-    if (g_active && g_cfg.mono_dll_search_path[0]) {
+    if (g_active) {
         char override_abs[BH_MAX_PATH];
-        resolve_mono_override_dir(g_cfg.mono_dll_search_path, override_abs, sizeof(override_abs));
-        char *combined = bh_mono_rewrite_assemblies_path(path, override_abs, ':');
+        char fallback_abs[BH_MAX_PATH];
+        resolve_posix_mono_paths(override_abs, sizeof(override_abs), fallback_abs, sizeof(fallback_abs));
+        char *combined = bh_mono_rewrite_assemblies_path(path, override_abs, fallback_abs, ':');
         if (combined) {
-            bh_log("posix mono_set_assemblies_path: prepend %s", override_abs);
+            bh_log(
+                "posix mono_set_assemblies_path: override=%s fallback=%s",
+                override_abs[0] ? override_abs : "(none)",
+                fallback_abs[0] ? fallback_abs : "(none)"
+            );
             g_mono_api.set_assemblies_path(combined);
             free(combined);
             return;
         }
     }
     g_mono_api.set_assemblies_path(path);
+}
+
+static void bh_hooked_mono_set_assemblies_path_null_sep(const char *path)
+{
+    bh_posix_init();
+    if (!g_mono_api.set_assemblies_path_null_sep) {
+        g_mono_api.set_assemblies_path_null_sep = (bh_mono_set_assemblies_path_null_sep_fn)bh_next_sym(RTLD_NEXT, "mono_set_assemblies_path_null_separated");
+    }
+    if (!g_mono_api.set_assemblies_path_null_sep) {
+        return;
+    }
+    if (g_active) {
+        char override_abs[BH_MAX_PATH];
+        char fallback_abs[BH_MAX_PATH];
+        resolve_posix_mono_paths(override_abs, sizeof(override_abs), fallback_abs, sizeof(fallback_abs));
+        char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, override_abs, fallback_abs, ':');
+        if (combined) {
+            bh_log(
+                "posix mono_set_assemblies_path_null_separated: override=%s fallback=%s",
+                override_abs[0] ? override_abs : "(none)",
+                fallback_abs[0] ? fallback_abs : "(none)"
+            );
+            g_mono_api.set_assemblies_path_null_sep(combined);
+            free(combined);
+            return;
+        }
+    }
+    g_mono_api.set_assemblies_path_null_sep(path);
 }
 
 static bh_mono_domain *bh_hooked_mono_jit_init_version(const char *root_domain_name, const char *runtime_version)
@@ -451,6 +496,12 @@ static void *bh_dlsym_impl(void *handle, const char *symbol)
         g_mono_api.set_assemblies_path = (bh_mono_set_assemblies_path_fn)real_ptr;
         bh_log("posix dlsym: wrapped mono_set_assemblies_path");
         return (void *)bh_hooked_mono_set_assemblies_path;
+    }
+
+    if (strcmp(symbol, "mono_set_assemblies_path_null_separated") == 0) {
+        g_mono_api.set_assemblies_path_null_sep = (bh_mono_set_assemblies_path_null_sep_fn)real_ptr;
+        bh_log("posix dlsym: wrapped mono_set_assemblies_path_null_separated");
+        return (void *)bh_hooked_mono_set_assemblies_path_null_sep;
     }
 
     if (strcmp(symbol, "mono_jit_init_version") == 0) {
@@ -563,6 +614,11 @@ int open64(const char *path, int oflag, ...)
 void mono_set_assemblies_path(const char *path)
 {
     bh_hooked_mono_set_assemblies_path(path);
+}
+
+void mono_set_assemblies_path_null_separated(const char *path)
+{
+    bh_hooked_mono_set_assemblies_path_null_sep(path);
 }
 
 bh_mono_domain *mono_jit_init_version(const char *root_domain_name, const char *runtime_version)
