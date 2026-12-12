@@ -50,40 +50,98 @@ int bh_coreclr_resolve_platform_dir(
     return 0;
 }
 
+static int path_eq_no_trailing_sep(const char *a, size_t alen, const char *b, size_t blen, int case_insensitive)
+{
+    while (alen > 1 && (a[alen - 1] == '/' || a[alen - 1] == '\\')) {
+        alen--;
+    }
+    while (blen > 1 && (b[blen - 1] == '/' || b[blen - 1] == '\\')) {
+        blen--;
+    }
+    if (alen != blen) {
+        return 0;
+    }
+    if (case_insensitive) {
+        return bh_strncasecmp(a, b, alen) == 0;
+    }
+    return strncmp(a, b, alen) == 0;
+}
+
+static int path_list_contains(const char *list, const char *needle, char list_sep, int case_insensitive)
+{
+    if (!list || !list[0] || !needle || !needle[0]) {
+        return 0;
+    }
+    size_t nlen = strlen(needle);
+    const char *p = list;
+    while (*p) {
+        const char *sep = strchr(p, list_sep);
+        size_t len = sep ? (size_t)(sep - p) : strlen(p);
+        if (len > 0 && path_eq_no_trailing_sep(p, len, needle, nlen, case_insensitive)) {
+            return 1;
+        }
+        p = sep ? sep + 1 : p + len;
+    }
+    return 0;
+}
+
+static void append_list_segment(char *out, size_t *used, const char *seg, char list_sep)
+{
+    if (!seg || !seg[0]) {
+        return;
+    }
+    if (*used > 0) {
+        out[(*used)++] = list_sep;
+    }
+    size_t slen = strlen(seg);
+    memcpy(out + *used, seg, slen);
+    *used += slen;
+}
+
 char *bh_coreclr_rewrite_app_paths(
     const char *orig_app_paths,
-    const char *platform_dir,
+    const char *override_dirs,
+    const char *fallback_dirs,
     const char *target_dir,
-    char list_sep
+    char list_sep,
+    int case_insensitive
 )
 {
-    const char *base = orig_app_paths ? orig_app_paths : "";
-    const char *plat = (platform_dir && platform_dir[0]) ? platform_dir : NULL;
-    const char *targ = (target_dir && target_dir[0]) ? target_dir : NULL;
+    const char *ovr = (override_dirs && override_dirs[0]) ? override_dirs : NULL;
+    const char *base = (orig_app_paths && orig_app_paths[0]) ? orig_app_paths : NULL;
+    const char *fb = (fallback_dirs && fallback_dirs[0]) ? fallback_dirs : NULL;
+    const char *targ = NULL;
 
-    size_t cap = strlen(base) + (plat ? strlen(plat) + 1 : 0) + (targ ? strlen(targ) + 1 : 0) + 4;
+    if (target_dir && target_dir[0]
+        && !path_list_contains(ovr, target_dir, list_sep, case_insensitive)
+        && !path_list_contains(base, target_dir, list_sep, case_insensitive)
+        && !path_list_contains(fb, target_dir, list_sep, case_insensitive)) {
+        targ = target_dir;
+    }
+
+    size_t cap = (ovr ? strlen(ovr) + 1 : 0)
+               + (base ? strlen(base) + 1 : 0)
+               + (fb ? strlen(fb) + 1 : 0)
+               + (targ ? strlen(targ) + 1 : 0)
+               + 4;
     char *out = (char *)malloc(cap);
     if (!out) {
         return NULL;
     }
 
-    if (plat && targ) {
-        snprintf(out, cap, "%s%c%s%c%s", base, list_sep, plat, list_sep, targ);
-    } else if (plat) {
-        snprintf(out, cap, "%s%c%s", base, list_sep, plat);
-    } else if (targ) {
-        snprintf(out, cap, "%s%c%s", base, list_sep, targ);
-    } else {
-        snprintf(out, cap, "%s", base);
-    }
+    size_t used = 0;
+    append_list_segment(out, &used, ovr, list_sep);
+    append_list_segment(out, &used, base, list_sep);
+    append_list_segment(out, &used, fb, list_sep);
+    append_list_segment(out, &used, targ, list_sep);
+    out[used] = '\0';
     return out;
 }
 
 char *bh_coreclr_rewrite_tpa(
     const char *orig_tpa,
     const char *managed_dir_with_sep,
-    const char *platform_dir,
-    const char *target_dir,
+    const char *override_dirs,
     char path_sep,
     char list_sep,
     int case_insensitive,
@@ -110,23 +168,27 @@ char *bh_coreclr_rewrite_tpa(
         char cand[BH_MAX_PATH];
         const char *chosen = NULL;
 
-        if (mlen > 0 && len > mlen && len < sizeof(entry) && file_exists) {
+        if (mlen > 0 && len > mlen && len < sizeof(entry) && file_exists && override_dirs && override_dirs[0]) {
             memcpy(entry, p, len);
             entry[len] = '\0';
             if (prefix_matches(entry, managed_dir_with_sep, mlen, case_insensitive)) {
                 const char *file = entry + mlen;
                 if (!bh_is_bcl_dll(file) && !strchr(file, '/') && !strchr(file, '\\')) {
-                    if (platform_dir && platform_dir[0]) {
-                        bh_join_path(cand, sizeof(cand), platform_dir, file, path_sep);
-                        if (file_exists(cand)) {
-                            chosen = cand;
+                    const char *dir = override_dirs;
+                    while (*dir) {
+                        const char *dsep = strchr(dir, list_sep);
+                        size_t dlen = dsep ? (size_t)(dsep - dir) : strlen(dir);
+                        if (dlen > 0 && dlen < BH_MAX_PATH) {
+                            char dir_buf[BH_MAX_PATH];
+                            memcpy(dir_buf, dir, dlen);
+                            dir_buf[dlen] = '\0';
+                            bh_join_path(cand, sizeof(cand), dir_buf, file, path_sep);
+                            if (file_exists(cand)) {
+                                chosen = cand;
+                                break;
+                            }
                         }
-                    }
-                    if (!chosen && target_dir && target_dir[0]) {
-                        bh_join_path(cand, sizeof(cand), target_dir, file, path_sep);
-                        if (file_exists(cand)) {
-                            chosen = cand;
-                        }
+                        dir = dsep ? dsep + 1 : dir + dlen;
                     }
                     if (chosen) {
                         bh_log("coreclr TPA: %s -> %s", entry, chosen);

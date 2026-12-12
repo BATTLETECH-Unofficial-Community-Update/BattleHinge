@@ -34,20 +34,21 @@ int bh_coreclr_resolve_platform_dir(
     size_t out_cap
 );
 
-/* Appends <platform_dir> (ahead of <target_dir>) to APP_PATHS. Caller frees returned string. */
+/* Rewrites APP_PATHS to [override_dirs,] orig_app_paths [, fallback_dirs] [, target_dir if not already present]. Caller frees returned string. */
 char *bh_coreclr_rewrite_app_paths(
     const char *orig_app_paths,
-    const char *platform_dir,
+    const char *override_dirs,
+    const char *fallback_dirs,
     const char *target_dir,
-    char list_sep
+    char list_sep,
+    int case_insensitive
 );
 
-/* Rewrites non-BCL Managed/<Name>.dll TPA entries to <platform_dir>/<Name>.dll, then <target_dir>/<Name>.dll. */
+/* Rewrites non-BCL Managed/<Name>.dll TPA entries using override_dirs left-to-right. */
 char *bh_coreclr_rewrite_tpa(
     const char *orig_tpa,
     const char *managed_dir_with_sep,
-    const char *platform_dir,
-    const char *target_dir,
+    const char *override_dirs,
     char path_sep,
     char list_sep,
     int case_insensitive,

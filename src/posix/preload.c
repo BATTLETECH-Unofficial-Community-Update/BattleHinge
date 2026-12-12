@@ -44,12 +44,18 @@ static int g_active;
 static int g_coreclr_redirect_active;
 static _Thread_local int g_in_open_hook;
 
+static char g_exe_path[BH_MAX_PATH];
 static char g_game_dir[BH_MAX_PATH];
 static char g_managed_dir[BH_MAX_PATH];
 static char g_target_path[BH_MAX_PATH];
 static char g_target_dir[BH_MAX_PATH];
 static char g_platform_dir[BH_MAX_PATH];
 static char g_target_asm[256];
+static char g_unity_version[64];
+static char g_mono_override_dirs[BH_MAX_PATH_LIST];
+static char g_mono_fallback_dirs[BH_MAX_PATH_LIST];
+static char g_coreclr_override_dirs[BH_MAX_PATH_LIST];
+static char g_coreclr_fallback_dirs[BH_MAX_PATH_LIST];
 
 static bh_mono_api g_mono_api;
 static bh_coreclr_initialize_fn g_real_coreclr_init;
@@ -132,16 +138,6 @@ static int posix_dir_exists(const char *path)
 
 static void resolve_game_dir(void)
 {
-    const char *env_game = getenv("BH_GAME_DIR");
-    if (env_game && env_game[0]) {
-        snprintf(g_game_dir, sizeof(g_game_dir), "%s", env_game);
-        size_t len = strlen(g_game_dir);
-        while (len > 1 && g_game_dir[len - 1] == '/') {
-            g_game_dir[--len] = '\0';
-        }
-        return;
-    }
-
     char exe[BH_MAX_PATH] = "";
 #ifdef __APPLE__
     uint32_t size = (uint32_t)sizeof(exe);
@@ -154,6 +150,18 @@ static void resolve_game_dir(void)
         exe[n] = '\0';
     }
 #endif
+    snprintf(g_exe_path, sizeof(g_exe_path), "%s", exe);
+
+    const char *env_game = getenv("BH_GAME_DIR");
+    if (env_game && env_game[0]) {
+        snprintf(g_game_dir, sizeof(g_game_dir), "%s", env_game);
+        size_t len = strlen(g_game_dir);
+        while (len > 1 && g_game_dir[len - 1] == '/') {
+            g_game_dir[--len] = '\0';
+        }
+        return;
+    }
+
     char *slash = strrchr(exe, '/');
     if (slash) {
         *slash = '\0';
@@ -205,6 +213,121 @@ static void resolve_mono_override_dir(const char *raw, char *out, size_t out_cap
         }
     }
 #endif
+}
+
+static void detect_posix_unity_version(void)
+{
+    char cand[BH_MAX_PATH];
+    g_unity_version[0] = '\0';
+
+#ifdef __APPLE__
+    bh_join_path(cand, sizeof(cand), g_game_dir, "UnityPlayer.dylib", '/');
+    if (bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version))) {
+        return;
+    }
+    const char *res_suffix = "/Contents/Resources";
+    size_t g_len = strlen(g_game_dir);
+    size_t r_len = strlen(res_suffix);
+    if (g_len > r_len && strcmp(g_game_dir + g_len - r_len, res_suffix) == 0) {
+        char contents_dir[BH_MAX_PATH];
+        size_t clen = g_len - strlen("/Resources");
+        if (clen < sizeof(contents_dir)) {
+            memcpy(contents_dir, g_game_dir, clen);
+            contents_dir[clen] = '\0';
+            bh_join_path(cand, sizeof(cand), contents_dir, "Frameworks/UnityPlayer.dylib", '/');
+            if (bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version))) {
+                return;
+            }
+        }
+    }
+    if (g_exe_path[0]) {
+        const char *macos = strstr(g_exe_path, "/Contents/MacOS/");
+        if (macos) {
+            size_t clen = (size_t)(macos - g_exe_path) + strlen("/Contents");
+            if (clen < sizeof(cand)) {
+                char contents_dir[BH_MAX_PATH];
+                memcpy(contents_dir, g_exe_path, clen);
+                contents_dir[clen] = '\0';
+                bh_join_path(cand, sizeof(cand), contents_dir, "Frameworks/UnityPlayer.dylib", '/');
+                if (bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version))) {
+                    return;
+                }
+            }
+        }
+    }
+#else
+    bh_join_path(cand, sizeof(cand), g_game_dir, "UnityPlayer.so", '/');
+    if (bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version))) {
+        return;
+    }
+    if (g_exe_path[0]) {
+        char exe_dir[BH_MAX_PATH];
+        snprintf(exe_dir, sizeof(exe_dir), "%s", g_exe_path);
+        char *slash = strrchr(exe_dir, '/');
+        if (slash) {
+            *slash = '\0';
+            bh_join_path(cand, sizeof(cand), exe_dir, "UnityPlayer.so", '/');
+            if (bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version))) {
+                return;
+            }
+        }
+    }
+#endif
+
+    if (g_exe_path[0]) {
+        bh_detect_unity_version_file(g_exe_path, g_unity_version, sizeof(g_unity_version));
+    }
+}
+
+static void resolve_posix_assembly_paths(void)
+{
+    detect_posix_unity_version();
+
+    char raw_ovr[BH_MAX_PATH_LIST];
+    char raw_fb[BH_MAX_PATH_LIST];
+    int has_ovr = bh_config_resolve_assembly_paths(&g_cfg, g_unity_version, "override", raw_ovr, sizeof(raw_ovr));
+    int has_fb = bh_config_resolve_assembly_paths(&g_cfg, g_unity_version, "fallback", raw_fb, sizeof(raw_fb));
+
+    if (has_ovr) {
+        bh_resolve_path_list(raw_ovr, g_game_dir, '/', ':', resolve_mono_override_dir, g_mono_override_dirs, sizeof(g_mono_override_dirs));
+        snprintf(g_coreclr_override_dirs, sizeof(g_coreclr_override_dirs), "%s", g_mono_override_dirs);
+    } else {
+        bh_resolve_path_list(g_cfg.mono_dll_search_path, g_game_dir, '/', ':', resolve_mono_override_dir, g_mono_override_dirs, sizeof(g_mono_override_dirs));
+        if (g_platform_dir[0] && g_target_dir[0] && strcmp(g_platform_dir, g_target_dir) != 0) {
+            size_t plen = strlen(g_platform_dir);
+            size_t tlen = strlen(g_target_dir);
+            if (plen + 1 + tlen < sizeof(g_coreclr_override_dirs)) {
+                memcpy(g_coreclr_override_dirs, g_platform_dir, plen);
+                g_coreclr_override_dirs[plen] = ':';
+                memcpy(g_coreclr_override_dirs + plen + 1, g_target_dir, tlen + 1);
+            } else {
+                snprintf(g_coreclr_override_dirs, sizeof(g_coreclr_override_dirs), "%s", g_platform_dir);
+            }
+        } else if (g_platform_dir[0]) {
+            snprintf(g_coreclr_override_dirs, sizeof(g_coreclr_override_dirs), "%s", g_platform_dir);
+        } else if (g_target_dir[0]) {
+            snprintf(g_coreclr_override_dirs, sizeof(g_coreclr_override_dirs), "%s", g_target_dir);
+        } else {
+            g_coreclr_override_dirs[0] = '\0';
+        }
+    }
+
+    if (has_fb) {
+        bh_resolve_path_list(raw_fb, g_game_dir, '/', ':', resolve_mono_override_dir, g_mono_fallback_dirs, sizeof(g_mono_fallback_dirs));
+        snprintf(g_coreclr_fallback_dirs, sizeof(g_coreclr_fallback_dirs), "%s", g_mono_fallback_dirs);
+    } else {
+        bh_resolve_path_list(g_cfg.mono_dll_search_path_fallback, g_game_dir, '/', ':', resolve_mono_override_dir, g_mono_fallback_dirs, sizeof(g_mono_fallback_dirs));
+        g_coreclr_fallback_dirs[0] = '\0';
+    }
+
+    bh_log(
+        "posix unity version=%s; assembly override=[%s] fallback=[%s] (src=%s/%s)",
+        g_unity_version[0] ? g_unity_version : "(unknown)",
+        g_mono_override_dirs[0] ? g_mono_override_dirs : "(none)",
+        g_mono_fallback_dirs[0] ? g_mono_fallback_dirs : "(none)",
+        has_ovr ? "AssemblyPaths" : "legacy",
+        has_fb ? "AssemblyPaths" : "legacy"
+    );
 }
 
 __attribute__((constructor))
@@ -264,6 +387,8 @@ static void bh_posix_init(void)
         g_platform_dir,
         sizeof(g_platform_dir)
     );
+
+    resolve_posix_assembly_paths();
 
     static const char *const k_managed_candidates[3] = {
         "Managed/",
@@ -326,18 +451,6 @@ static void populate_mono_api(void *handle)
     }
 }
 
-static void resolve_posix_mono_paths(char *override_abs, size_t ocap, char *fallback_abs, size_t fcap)
-{
-    override_abs[0] = '\0';
-    fallback_abs[0] = '\0';
-    if (g_cfg.mono_dll_search_path[0]) {
-        resolve_mono_override_dir(g_cfg.mono_dll_search_path, override_abs, ocap);
-    }
-    if (g_cfg.mono_dll_search_path_fallback[0]) {
-        resolve_mono_override_dir(g_cfg.mono_dll_search_path_fallback, fallback_abs, fcap);
-    }
-}
-
 static void bh_hooked_mono_set_assemblies_path(const char *path)
 {
     bh_posix_init();
@@ -348,15 +461,12 @@ static void bh_hooked_mono_set_assemblies_path(const char *path)
         return;
     }
     if (g_active) {
-        char override_abs[BH_MAX_PATH];
-        char fallback_abs[BH_MAX_PATH];
-        resolve_posix_mono_paths(override_abs, sizeof(override_abs), fallback_abs, sizeof(fallback_abs));
-        char *combined = bh_mono_rewrite_assemblies_path(path, override_abs, fallback_abs, ':');
+        char *combined = bh_mono_rewrite_assemblies_path(path, g_mono_override_dirs, g_mono_fallback_dirs, ':');
         if (combined) {
             bh_log(
                 "posix mono_set_assemblies_path: override=%s fallback=%s",
-                override_abs[0] ? override_abs : "(none)",
-                fallback_abs[0] ? fallback_abs : "(none)"
+                g_mono_override_dirs[0] ? g_mono_override_dirs : "(none)",
+                g_mono_fallback_dirs[0] ? g_mono_fallback_dirs : "(none)"
             );
             g_mono_api.set_assemblies_path(combined);
             free(combined);
@@ -376,15 +486,12 @@ static void bh_hooked_mono_set_assemblies_path_null_sep(const char *path)
         return;
     }
     if (g_active) {
-        char override_abs[BH_MAX_PATH];
-        char fallback_abs[BH_MAX_PATH];
-        resolve_posix_mono_paths(override_abs, sizeof(override_abs), fallback_abs, sizeof(fallback_abs));
-        char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, override_abs, fallback_abs, ':');
+        char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_mono_override_dirs, g_mono_fallback_dirs, ':');
         if (combined) {
             bh_log(
                 "posix mono_set_assemblies_path_null_separated: override=%s fallback=%s",
-                override_abs[0] ? override_abs : "(none)",
-                fallback_abs[0] ? fallback_abs : "(none)"
+                g_mono_override_dirs[0] ? g_mono_override_dirs : "(none)",
+                g_mono_fallback_dirs[0] ? g_mono_fallback_dirs : "(none)"
             );
             g_mono_api.set_assemblies_path_null_sep(combined);
             free(combined);
@@ -438,7 +545,14 @@ static int bh_hooked_coreclr_initialize(
     for (int i = 0; i < property_count; i++) {
         v2[i] = property_values[i];
         if (strcmp(property_keys[i], "APP_PATHS") == 0) {
-            alloc_app_paths = bh_coreclr_rewrite_app_paths(property_values[i], g_platform_dir, g_target_dir, ':');
+            alloc_app_paths = bh_coreclr_rewrite_app_paths(
+                property_values[i],
+                g_coreclr_override_dirs,
+                g_coreclr_fallback_dirs,
+                g_target_dir,
+                ':',
+                BH_CASE_INSENSITIVE_PATHS
+            );
             if (alloc_app_paths) {
                 v2[i] = alloc_app_paths;
             }
@@ -446,8 +560,7 @@ static int bh_hooked_coreclr_initialize(
             alloc_tpa = bh_coreclr_rewrite_tpa(
                 property_values[i],
                 g_managed_dir,
-                g_platform_dir,
-                g_target_dir,
+                g_coreclr_override_dirs,
                 '/',
                 ':',
                 BH_CASE_INSENSITIVE_PATHS,
