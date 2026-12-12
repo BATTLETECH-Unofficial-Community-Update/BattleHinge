@@ -41,6 +41,10 @@ Official binaries and release archives are **never built locally or committed to
 - Per-platform zips (`battlehinge_win_x64_<version>.zip`, `battlehinge_linux_x64_<version>.zip`, `battlehinge_macos_universal_<version>.zip`)
 - `SHA256SUMS.txt`
 
+## Credits
+
+BattleHinge's design and functionality are based on [Unity Doorstop](https://github.com/NeighTools/UnityDoorstop).
+
 ## License
 
 LGPL-2.1 — GNU Lesser General Public License, Version 2.1. See [LICENSE](LICENSE). Matches ModTek (`LGPL-2.1`).
