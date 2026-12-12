@@ -2,14 +2,23 @@
 enabled=true
 target_assembly=Mods\ModTek\lib\ModTek.Preloader.dll
 
+[AssemblyPaths]
+# Detect Unity version string in executable or player binary using regex: \d{4,}\.\d{1,}\.\d+[a-z]\d+
+# For each mode, use the most specific matching key: major.minor.patch, major.minor, then major.
+# An empty value means no paths for that mode; an absent key falls back to the less specific key.
+# Search override paths left to right, then game Managed, then fallback paths left to right.
+# Paths are relative to the game directory; separate multiple paths with commas.
+2018.override = Mods/ModTek/lib/u2018, Mods/ModTek/lib
+2018.fallback = Mods/ModTek/lib/u2018/fallback
+6000.override = Mods/ModTek/lib/u6, Mods/ModTek/lib
+6000.fallback =
+7000.override = Mods/ModTek/lib/u7, Mods/ModTek/lib
+7000.fallback =
+
+# Optional example: override only Unity 2018.4.2f1's paths for this mode.
+# 2018.4.2f1.override = Mods/ModTek/lib/2018.4.2f1, Mods/ModTek/lib/2018, Mods/ModTek/lib
+
 [UnityMono]
-# Overrides default Mono DLL search path (also lets Mono resolve the netstandard facade)
-dll_search_path_override=Mods\ModTek\lib\mono472\
 debug_enabled=false
 debug_address=127.0.0.1:55555
 debug_suspend=false
-
-[CoreCLR]
-# Subdirectory under target_assembly's folder containing CoreCLR-specific libs
-# (defaults to coreclr10, falling back to net10 if present)
-platform_lib_dir=coreclr10

@@ -90,8 +90,15 @@ int main(int argc, char **argv)
         failures += expect_true(dom != NULL, "mono_jit_init_version returned NULL");
 
         const bh_mock_state *st = p_get_state();
-        char expected_paths[2048];
-        snprintf(expected_paths, sizeof(expected_paths), "%s/Mods/ModTek/lib/mono472:/orig/Managed:/orig/Other", game_dir);
+        char expected_paths[4096];
+        snprintf(
+            expected_paths,
+            sizeof(expected_paths),
+            "%s/Mods/ModTek/lib/u2018:%s/Mods/ModTek/lib:/orig/Managed:/orig/Other:%s/Mods/ModTek/lib/u2018/fallback",
+            game_dir,
+            game_dir,
+            game_dir
+        );
         char expected_target[1024];
         snprintf(expected_target, sizeof(expected_target), "%s/Mods/ModTek/lib/ModTek.Preloader.dll", game_dir);
 
@@ -129,12 +136,12 @@ int main(int argc, char **argv)
         failures += expect_true(rc == 0, "coreclr_initialize failed");
 
         const bh_mock_state *st = p_get_state();
-        char expected_app[2048];
+        char expected_app[4096];
         char expected_tpa[4096];
         snprintf(
             expected_app,
             sizeof(expected_app),
-            "%s/Managed:%s/Mods/ModTek/lib/coreclr10:%s/Mods/ModTek/lib",
+            "%s/Mods/ModTek/lib/u7:%s/Mods/ModTek/lib:%s/Managed",
             game_dir,
             game_dir,
             game_dir
@@ -142,7 +149,7 @@ int main(int argc, char **argv)
         snprintf(
             expected_tpa,
             sizeof(expected_tpa),
-            "%s/Mods/ModTek/lib/coreclr10/0Harmony.dll:%s/Managed/System.Runtime.dll:%s/Managed/Assembly-CSharp.dll",
+            "%s/Mods/ModTek/lib/u7/0Harmony.dll:%s/Managed/System.Runtime.dll:%s/Managed/Assembly-CSharp.dll",
             game_dir,
             game_dir,
             game_dir

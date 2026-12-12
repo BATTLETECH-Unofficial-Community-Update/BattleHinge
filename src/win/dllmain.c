@@ -22,6 +22,8 @@ static char g_target_path[BH_MAX_PATH];
 static char g_target_dir[BH_MAX_PATH];
 static char g_platform_dir[BH_MAX_PATH];
 static char g_target_asm[256];
+static char g_unity_version[64];
+static bh_effective_paths g_paths;
 
 static FARPROC (WINAPI *g_real_gpa)(HMODULE, LPCSTR);
 
@@ -190,7 +192,14 @@ static int hooked_coreclr_init(
     for (int i = 0; i < n; i++) {
         v2[i] = values[i];
         if (strcmp(keys[i], "APP_PATHS") == 0) {
-            alloc_app_paths = bh_coreclr_rewrite_app_paths(values[i], g_platform_dir, g_target_dir, ';');
+            alloc_app_paths = bh_coreclr_rewrite_app_paths(
+                values[i],
+                g_paths.coreclr_override,
+                g_paths.coreclr_fallback,
+                g_target_dir,
+                ';',
+                1
+            );
             if (alloc_app_paths) {
                 v2[i] = alloc_app_paths;
             }
@@ -198,8 +207,7 @@ static int hooked_coreclr_init(
             alloc_tpa = bh_coreclr_rewrite_tpa(
                 values[i],
                 g_managed_dir,
-                g_platform_dir,
-                g_target_dir,
+                g_paths.coreclr_override,
                 '\\',
                 ';',
                 1,
@@ -229,29 +237,14 @@ static int hooked_coreclr_init(
     return rc;
 }
 
-static void resolve_win_mono_paths(char *override_abs, size_t ocap, char *fallback_abs, size_t fcap)
-{
-    override_abs[0] = '\0';
-    fallback_abs[0] = '\0';
-    if (g_cfg.mono_dll_search_path[0]) {
-        bh_join_path(override_abs, ocap, g_game_dir, g_cfg.mono_dll_search_path, '\\');
-    }
-    if (g_cfg.mono_dll_search_path_fallback[0]) {
-        bh_join_path(fallback_abs, fcap, g_game_dir, g_cfg.mono_dll_search_path_fallback, '\\');
-    }
-}
-
 static void hooked_mono_set_assemblies_path(const char *path)
 {
-    char override_abs[BH_MAX_PATH];
-    char fallback_abs[BH_MAX_PATH];
-    resolve_win_mono_paths(override_abs, sizeof(override_abs), fallback_abs, sizeof(fallback_abs));
-    char *combined = bh_mono_rewrite_assemblies_path(path, override_abs, fallback_abs, ';');
+    char *combined = bh_mono_rewrite_assemblies_path(path, g_paths.mono_override, g_paths.mono_fallback, ';');
     if (combined) {
         bh_log(
             "mono_set_assemblies_path: override=%s fallback=%s",
-            override_abs[0] ? override_abs : "(none)",
-            fallback_abs[0] ? fallback_abs : "(none)"
+            g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
+            g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)"
         );
         g_mono_api.set_assemblies_path(combined);
         free(combined);
@@ -262,15 +255,12 @@ static void hooked_mono_set_assemblies_path(const char *path)
 
 static void hooked_mono_set_assemblies_path_null_sep(const char *path)
 {
-    char override_abs[BH_MAX_PATH];
-    char fallback_abs[BH_MAX_PATH];
-    resolve_win_mono_paths(override_abs, sizeof(override_abs), fallback_abs, sizeof(fallback_abs));
-    char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, override_abs, fallback_abs, ';');
+    char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_paths.mono_override, g_paths.mono_fallback, ';');
     if (combined) {
         bh_log(
             "mono_set_assemblies_path_null_separated: override=%s fallback=%s",
-            override_abs[0] ? override_abs : "(none)",
-            fallback_abs[0] ? fallback_abs : "(none)"
+            g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
+            g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)"
         );
         g_mono_api.set_assemblies_path_null_sep(combined);
         free(combined);
@@ -298,7 +288,7 @@ static FARPROC WINAPI gpa_detour(HMODULE mod, LPCSTR name)
         g_real_llexw = LoadLibraryExW;
         BOOL fh = iat_hook(mod, "KERNEL32.dll", (void *)CreateFileW, (void *)cfw_detour);
         BOOL lh = iat_hook(mod, "KERNEL32.dll", (void *)LoadLibraryExW, (void *)llexw_detour);
-        bh_log("coreclr_initialize wrapped (platform=%s); coreclr hooks CreateFileW=%d LoadLibraryExW=%d", g_platform_dir, fh, lh);
+        bh_log("coreclr_initialize wrapped (override=%s fallback=%s); coreclr hooks CreateFileW=%d LoadLibraryExW=%d", g_paths.coreclr_override[0] ? g_paths.coreclr_override : "(none)", g_paths.coreclr_fallback[0] ? g_paths.coreclr_fallback : "(none)", fh, lh);
         return (FARPROC)hooked_coreclr_init;
     }
 
@@ -371,6 +361,55 @@ static void compute_target_paths(void)
     );
 }
 
+static int detect_unity_version_win(const WCHAR *path_w, char *out, size_t out_cap)
+{
+    if (!path_w || !path_w[0]) {
+        return 0;
+    }
+    FILE *f = _wfopen(path_w, L"rb");
+    if (!f) {
+        return 0;
+    }
+    int rc = bh_detect_unity_version_stream(f, out, out_cap);
+    fclose(f);
+    return rc;
+}
+
+static void resolve_win_assembly_paths(HMODULE up, const WCHAR *exe_w)
+{
+    WCHAR player_w[BH_MAX_PATH];
+    int ver_rc = 0;
+
+    if (up && GetModuleFileNameW(up, player_w, BH_MAX_PATH) > 0) {
+        ver_rc = detect_unity_version_win(player_w, g_unity_version, sizeof(g_unity_version));
+    }
+    if (!ver_rc) {
+        detect_unity_version_win(exe_w, g_unity_version, sizeof(g_unity_version));
+    }
+
+    bh_resolve_effective_paths(
+        &g_cfg,
+        g_unity_version,
+        g_game_dir,
+        g_platform_dir,
+        g_target_dir,
+        '\\',
+        ';',
+        1,
+        NULL,
+        &g_paths
+    );
+
+    bh_log(
+        "unity version=%s; assembly override=[%s] fallback=[%s] (src=%s/%s)",
+        g_unity_version[0] ? g_unity_version : "(unknown)",
+        g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
+        g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)",
+        g_paths.override_from_assembly_paths ? "AssemblyPaths" : "legacy",
+        g_paths.fallback_from_assembly_paths ? "AssemblyPaths" : "legacy"
+    );
+}
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -381,12 +420,14 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
 
     WCHAR exe_w[BH_MAX_PATH];
     GetModuleFileNameW(NULL, exe_w, BH_MAX_PATH);
-    WCHAR *last_slash = wcsrchr(exe_w, L'\\');
+    WCHAR exe_dir_w[BH_MAX_PATH];
+    wcscpy_s(exe_dir_w, BH_MAX_PATH, exe_w);
+    WCHAR *last_slash = wcsrchr(exe_dir_w, L'\\');
     if (last_slash) {
         *last_slash = 0;
     }
 
-    char *game_u8 = to_utf8(exe_w);
+    char *game_u8 = to_utf8(exe_dir_w);
     if (!game_u8) {
         load_proxy();
         return TRUE;
@@ -432,6 +473,8 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
         bh_log("target %s (%s); UnityPlayer.dll not present in process", g_target_path, g_target_asm);
         return TRUE;
     }
+
+    resolve_win_assembly_paths(up, exe_w);
 
     g_real_gpa = GetProcAddress;
     BOOL ok = iat_hook(up, "KERNEL32.dll", (void *)GetProcAddress, (void *)gpa_detour);

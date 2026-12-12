@@ -135,6 +135,25 @@ void bh_config_defaults(bh_config *cfg)
     snprintf(cfg->mono_debug_address, sizeof(cfg->mono_debug_address), "%s", "127.0.0.1:55555");
     cfg->mono_debug_suspend = 0;
     snprintf(cfg->coreclr_platform_subdir, sizeof(cfg->coreclr_platform_subdir), "%s", "coreclr10");
+    cfg->assembly_path_rule_count = 0;
+}
+
+static void store_assembly_path_rule(bh_config *cfg, const char *key, const char *val)
+{
+    if (!cfg || !key || !key[0]) {
+        return;
+    }
+    for (int i = 0; i < cfg->assembly_path_rule_count; i++) {
+        if (bh_strcasecmp(cfg->assembly_path_rules[i].key, key) == 0) {
+            snprintf(cfg->assembly_path_rules[i].value, sizeof(cfg->assembly_path_rules[i].value), "%s", val ? val : "");
+            return;
+        }
+    }
+    if (cfg->assembly_path_rule_count < BH_MAX_ASSEMBLY_PATH_RULES) {
+        bh_assembly_path_rule *r = &cfg->assembly_path_rules[cfg->assembly_path_rule_count++];
+        snprintf(r->key, sizeof(r->key), "%s", key);
+        snprintf(r->value, sizeof(r->value), "%s", val ? val : "");
+    }
 }
 
 int bh_config_load(const char *ini_path, bh_config *cfg)
@@ -153,7 +172,7 @@ int bh_config_load(const char *ini_path, bh_config *cfg)
     }
 
     char section[64] = "";
-    char line[2048];
+    char line[4096];
     while (fgets(line, sizeof(line), f)) {
         char *s = line;
         if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) {
@@ -201,6 +220,8 @@ int bh_config_load(const char *ini_path, bh_config *cfg)
             if (bh_strcasecmp(key, "platform_lib_dir") == 0 && val[0]) {
                 snprintf(cfg->coreclr_platform_subdir, sizeof(cfg->coreclr_platform_subdir), "%s", val);
             }
+        } else if (bh_strcasecmp(section, "AssemblyPaths") == 0) {
+            store_assembly_path_rule(cfg, key, val);
         }
     }
 
@@ -237,5 +258,416 @@ void bh_config_apply_env(bh_config *cfg)
     }
     if ((v = getenv("BH_CORECLR_PLATFORM_DIR")) != NULL && v[0]) {
         snprintf(cfg->coreclr_platform_subdir, sizeof(cfg->coreclr_platform_subdir), "%s", v);
+    }
+}
+
+static int is_ascii_digit(unsigned char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static int is_ascii_lower(unsigned char c)
+{
+    return c >= 'a' && c <= 'z';
+}
+
+static int is_ascii_xdigit(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/* Matches \d{4,}\.\d{1,}\.\d+[a-z]\d+ at pos with digit boundaries. Returns end index or 0. */
+static size_t match_unity_version_at(const unsigned char *buf, size_t len, size_t pos)
+{
+    if (pos > 0 && is_ascii_digit(buf[pos - 1])) {
+        return 0;
+    }
+    size_t p = pos;
+    size_t d1 = 0;
+    while (p < len && is_ascii_digit(buf[p])) {
+        p++;
+        d1++;
+    }
+    if (d1 < 4 || p >= len || buf[p] != '.') {
+        return 0;
+    }
+    p++;
+
+    size_t d2 = 0;
+    while (p < len && is_ascii_digit(buf[p])) {
+        p++;
+        d2++;
+    }
+    if (d2 < 1 || p >= len || buf[p] != '.') {
+        return 0;
+    }
+    p++;
+
+    size_t d3 = 0;
+    while (p < len && is_ascii_digit(buf[p])) {
+        p++;
+        d3++;
+    }
+    if (d3 < 1 || p >= len || !is_ascii_lower(buf[p])) {
+        return 0;
+    }
+    p++;
+
+    size_t d4 = 0;
+    while (p < len && is_ascii_digit(buf[p])) {
+        p++;
+        d4++;
+    }
+    if (d4 < 1) {
+        return 0;
+    }
+    return p;
+}
+
+static int has_unity_hash_suffix(const unsigned char *buf, size_t len, size_t end)
+{
+    if (end + 13 > len || buf[end] != '_') {
+        return 0;
+    }
+    for (size_t i = 1; i <= 12; i++) {
+        if (!is_ascii_xdigit(buf[end + i])) {
+            return 0;
+        }
+    }
+    if (end + 13 < len && is_ascii_xdigit(buf[end + 13])) {
+        return 0;
+    }
+    return 1;
+}
+
+static int detect_unity_version_span(
+    const unsigned char *buf,
+    size_t len,
+    size_t scan_start,
+    size_t scan_end,
+    char *bare_out,
+    size_t bare_cap,
+    int *has_bare,
+    char *out,
+    size_t out_cap
+)
+{
+    for (size_t pos = scan_start; pos < scan_end; pos++) {
+        if (!is_ascii_digit(buf[pos])) {
+            continue;
+        }
+        size_t end = match_unity_version_at(buf, len, pos);
+        if (!end) {
+            continue;
+        }
+        size_t vlen = end - pos;
+        if (vlen >= 64) {
+            continue;
+        }
+        if (has_unity_hash_suffix(buf, len, end)) {
+            if (out && out_cap > 0) {
+                size_t cpy = vlen < out_cap - 1 ? vlen : out_cap - 1;
+                memcpy(out, buf + pos, cpy);
+                out[cpy] = '\0';
+            }
+            return 2;
+        }
+        if (has_bare && !*has_bare && bare_out && bare_cap > 0) {
+            size_t cpy = vlen < bare_cap - 1 ? vlen : bare_cap - 1;
+            memcpy(bare_out, buf + pos, cpy);
+            bare_out[cpy] = '\0';
+            *has_bare = 1;
+        }
+        pos = end - 1;
+    }
+    return 0;
+}
+
+int bh_detect_unity_version_buffer(const unsigned char *buf, size_t len, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!buf || len == 0) {
+        return 0;
+    }
+    char bare[64] = "";
+    int has_bare = 0;
+    int rc = detect_unity_version_span(buf, len, 0, len, bare, sizeof(bare), &has_bare, out, out_cap);
+    if (rc == 2) {
+        return 2;
+    }
+    if (has_bare) {
+        snprintf(out, out_cap, "%s", bare);
+        return 1;
+    }
+    return 0;
+}
+
+int bh_detect_unity_version_stream(FILE *f, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!f) {
+        return 0;
+    }
+
+    enum { CHUNK_SIZE = 65536, OVERLAP = 128, GUARD = 64 };
+    unsigned char *buf = (unsigned char *)malloc(CHUNK_SIZE + OVERLAP);
+    if (!buf) {
+        return 0;
+    }
+
+    char bare[64] = "";
+    int has_bare = 0;
+    size_t carry = 0;
+    int result = 0;
+
+    for (;;) {
+        size_t nread = fread(buf + carry, 1, CHUNK_SIZE, f);
+        size_t total = carry + nread;
+        size_t scan_start = carry > 0 ? (OVERLAP - GUARD) : 0;
+        int at_eof = (nread < CHUNK_SIZE);
+        size_t scan_end = at_eof ? total : (total > GUARD ? total - GUARD : 0);
+
+        if (scan_end > scan_start) {
+            int rc = detect_unity_version_span(buf, total, scan_start, scan_end, bare, sizeof(bare), &has_bare, out, out_cap);
+            if (rc == 2) {
+                result = 2;
+                break;
+            }
+        }
+
+        if (at_eof) {
+            break;
+        }
+        if (total >= OVERLAP) {
+            memmove(buf, buf + total - OVERLAP, OVERLAP);
+            carry = OVERLAP;
+        } else {
+            carry = total;
+        }
+    }
+
+    free(buf);
+    if (result == 2) {
+        return 2;
+    }
+    if (has_bare) {
+        snprintf(out, out_cap, "%s", bare);
+        return 1;
+    }
+    return 0;
+}
+
+int bh_detect_unity_version_file(const char *path, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!path || !path[0]) {
+        return 0;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return 0;
+    }
+    int rc = bh_detect_unity_version_stream(f, out, out_cap);
+    fclose(f);
+    return rc;
+}
+
+static const bh_assembly_path_rule *find_assembly_path_rule(
+    const bh_config *cfg,
+    const char *prefix,
+    size_t prefix_len,
+    const char *mode
+)
+{
+    if (!cfg || !prefix || prefix_len == 0 || !mode || !mode[0]) {
+        return NULL;
+    }
+    char full_key[96];
+    if (prefix_len + 1 + strlen(mode) >= sizeof(full_key)) {
+        return NULL;
+    }
+    snprintf(full_key, sizeof(full_key), "%.*s.%s", (int)prefix_len, prefix, mode);
+    for (int i = 0; i < cfg->assembly_path_rule_count; i++) {
+        if (bh_strcasecmp(cfg->assembly_path_rules[i].key, full_key) == 0) {
+            return &cfg->assembly_path_rules[i];
+        }
+    }
+    return NULL;
+}
+
+int bh_config_resolve_assembly_paths(
+    const bh_config *cfg,
+    const char *unity_version,
+    const char *mode,
+    char *out,
+    size_t out_cap
+)
+{
+    if (!out || out_cap == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!cfg || !unity_version || !unity_version[0] || !mode || !mode[0]) {
+        return 0;
+    }
+
+    const char *dot1 = strchr(unity_version, '.');
+    const char *dot2 = dot1 ? strchr(dot1 + 1, '.') : NULL;
+    size_t full_len = strlen(unity_version);
+    size_t major_len = dot1 ? (size_t)(dot1 - unity_version) : full_len;
+
+    const bh_assembly_path_rule *rule = NULL;
+    if (dot2) {
+        rule = find_assembly_path_rule(cfg, unity_version, full_len, mode);
+        if (!rule) {
+            rule = find_assembly_path_rule(cfg, unity_version, (size_t)(dot2 - unity_version), mode);
+        }
+    }
+    if (!rule) {
+        rule = find_assembly_path_rule(cfg, unity_version, major_len, mode);
+    }
+    if (!rule) {
+        return 0;
+    }
+    snprintf(out, out_cap, "%s", rule->value);
+    return 1;
+}
+
+static void trim_trailing_dir_seps(char *path)
+{
+    if (!path) {
+        return;
+    }
+    size_t len = strlen(path);
+    while (len > 1 && (path[len - 1] == '/' || path[len - 1] == '\\')) {
+        if (len == 3 && isalpha((unsigned char)path[0]) && path[1] == ':') {
+            break;
+        }
+        path[--len] = '\0';
+    }
+}
+
+void bh_resolve_path_list(
+    const char *csv_paths,
+    const char *base_dir,
+    char path_sep,
+    char list_sep,
+    bh_resolve_single_path_fn custom_resolver,
+    char *out,
+    size_t out_cap
+)
+{
+    if (!out || out_cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!csv_paths || !csv_paths[0]) {
+        return;
+    }
+
+    size_t used = 0;
+    const char *p = csv_paths;
+    while (*p) {
+        const char *comma = strchr(p, ',');
+        size_t raw_len = comma ? (size_t)(comma - p) : strlen(p);
+
+        char seg[BH_MAX_PATH];
+        size_t cpy = raw_len < sizeof(seg) - 1 ? raw_len : sizeof(seg) - 1;
+        memcpy(seg, p, cpy);
+        seg[cpy] = '\0';
+        char *trimmed = trim_whitespace(seg);
+
+        if (trimmed[0]) {
+            char resolved[BH_MAX_PATH];
+            resolved[0] = '\0';
+            if (custom_resolver) {
+                custom_resolver(trimmed, resolved, sizeof(resolved));
+            } else {
+                bh_join_path(resolved, sizeof(resolved), base_dir, trimmed, path_sep);
+                trim_trailing_dir_seps(resolved);
+            }
+            if (resolved[0]) {
+                size_t rlen = strlen(resolved);
+                size_t need = (used > 0 ? 1 : 0) + rlen;
+                if (used + need < out_cap) {
+                    if (used > 0) {
+                        out[used++] = list_sep;
+                    }
+                    memcpy(out + used, resolved, rlen);
+                    used += rlen;
+                    out[used] = '\0';
+                }
+            }
+        }
+
+        p = comma ? comma + 1 : p + raw_len;
+    }
+}
+
+static int paths_equal(const char *a, const char *b, int case_insensitive)
+{
+    return case_insensitive ? (bh_strcasecmp(a, b) == 0) : (strcmp(a, b) == 0);
+}
+
+void bh_resolve_effective_paths(
+    const bh_config *cfg,
+    const char *unity_version,
+    const char *game_dir,
+    const char *platform_dir,
+    const char *target_dir,
+    char path_sep,
+    char list_sep,
+    int case_insensitive,
+    bh_resolve_single_path_fn custom_resolver,
+    bh_effective_paths *out
+)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!cfg) {
+        return;
+    }
+
+    char raw[BH_MAX_PATH_LIST];
+    out->override_from_assembly_paths = bh_config_resolve_assembly_paths(cfg, unity_version, "override", raw, sizeof(raw));
+    if (out->override_from_assembly_paths) {
+        bh_resolve_path_list(raw, game_dir, path_sep, list_sep, custom_resolver, out->mono_override, sizeof(out->mono_override));
+        snprintf(out->coreclr_override, sizeof(out->coreclr_override), "%s", out->mono_override);
+    } else {
+        bh_resolve_path_list(cfg->mono_dll_search_path, game_dir, path_sep, list_sep, custom_resolver, out->mono_override, sizeof(out->mono_override));
+        if (platform_dir && platform_dir[0] && target_dir && target_dir[0] && !paths_equal(platform_dir, target_dir, case_insensitive)) {
+            size_t plen = strlen(platform_dir);
+            size_t tlen = strlen(target_dir);
+            if (plen + 1 + tlen < sizeof(out->coreclr_override)) {
+                memcpy(out->coreclr_override, platform_dir, plen);
+                out->coreclr_override[plen] = list_sep;
+                memcpy(out->coreclr_override + plen + 1, target_dir, tlen + 1);
+            } else {
+                snprintf(out->coreclr_override, sizeof(out->coreclr_override), "%s", platform_dir);
+            }
+        } else if (platform_dir && platform_dir[0]) {
+            snprintf(out->coreclr_override, sizeof(out->coreclr_override), "%s", platform_dir);
+        } else if (target_dir && target_dir[0]) {
+            snprintf(out->coreclr_override, sizeof(out->coreclr_override), "%s", target_dir);
+        }
+    }
+
+    out->fallback_from_assembly_paths = bh_config_resolve_assembly_paths(cfg, unity_version, "fallback", raw, sizeof(raw));
+    if (out->fallback_from_assembly_paths) {
+        bh_resolve_path_list(raw, game_dir, path_sep, list_sep, custom_resolver, out->mono_fallback, sizeof(out->mono_fallback));
+        snprintf(out->coreclr_fallback, sizeof(out->coreclr_fallback), "%s", out->mono_fallback);
+    } else {
+        bh_resolve_path_list(cfg->mono_dll_search_path_fallback, game_dir, path_sep, list_sep, custom_resolver, out->mono_fallback, sizeof(out->mono_fallback));
     }
 }

@@ -6,16 +6,17 @@ A minimal, clean-room LGPL-2.1 native bootstrapper built specifically for **HBS 
 
 - **Configuration (`doorstop_config.ini` + POSIX env overrides for drop-in ModTek compatibility):**
   - `[General]` `enabled`, `target_assembly` (defaults to `Mods/ModTek/lib/ModTek.Preloader.dll`)
-  - `[UnityMono]` `dll_search_path_override`, `debug_enabled`, `debug_address`, `debug_suspend`
-  - `[CoreCLR]` `platform_lib_dir` (defaults to `coreclr10`, falling back to `net10` if present; env override `BH_CORECLR_PLATFORM_DIR`)
+  - `[AssemblyPaths]` per-Unity-version `<version>.override` and `<version>.fallback` comma-separated path lists (detects `\d{4,}\.\d{1,}\.\d+[a-z]\d+` from the Unity player binary or executable, preferring `<version>_<12-hex>` over bare strings, and resolves `major.minor.patch` > `major.minor` > `major` independently per mode; an empty value disables paths for that mode, while an absent key falls back to a less-specific key or the legacy `[UnityMono]`/`[CoreCLR]` settings)
+  - `[UnityMono]` `debug_enabled`, `debug_address`, `debug_suspend` (plus legacy `dll_search_path_override`, `dll_search_path_fallback`)
+  - `[CoreCLR]` legacy `platform_lib_dir` (defaults to `coreclr10`, falling back to `net10` if present; env override `BH_CORECLR_PLATFORM_DIR`)
 - **Windows x64 (`winhttp.dll` proxy):**
   - Proxies all 92 System32 `winhttp.dll` exports with static CRT linking (`KERNEL32.dll` import only).
   - Hooks `UnityPlayer.dll`'s `GetProcAddress` IAT directly (no `GetCommandLine` hook required, so it works on retail Unity 2018, Unity 6, and Unity 7 alike).
-  - **Mono path:** prepends `dll_search_path_override` to `mono_set_assemblies_path`, configures the Mono soft debugger when `debug_enabled=true`, and invokes `Doorstop.Entrypoint.Start` immediately after `mono_jit_init_version`.
-  - **CoreCLR path:** appends `<target_dir>\<platform_lib_dir>` ahead of `<target_dir>` to `APP_PATHS`, rewrites non-BCL `Managed\<Name>.dll` TPA entries to CoreCLR-specific libs, invokes `Doorstop.Entrypoint.Start` via `coreclr_create_delegate`, and redirects `coreclr.dll`'s `CreateFileW` and `LoadLibraryExW` opens from existing non-BCL `Managed\<Name>.dll` to `Mods\.modtek\AssembliesShimmed|Injected` (and `Mods\ModTek\AssembliesOverride`).
+  - **Mono path:** wraps `mono_set_assemblies_path` / `mono_set_assemblies_path_null_separated` with `[override..., game Managed, fallback...]`, configures the Mono soft debugger when `debug_enabled=true`, and invokes `Doorstop.Entrypoint.Start` immediately after `mono_jit_init_version`.
+  - **CoreCLR path:** orders `APP_PATHS` as `[override..., game Managed, fallback..., target_dir]`, rewrites non-BCL `Managed\<Name>.dll` TPA entries from `override` left-to-right, invokes `Doorstop.Entrypoint.Start` via `coreclr_create_delegate`, and redirects `coreclr.dll`'s `CreateFileW` and `LoadLibraryExW` opens from existing non-BCL `Managed\<Name>.dll` to `Mods\.modtek\AssembliesShimmed|Injected` (and `Mods\ModTek\AssembliesOverride`).
 - **Linux x64 (`libbattlehinge.so`) & macOS Universal2 (`libbattlehinge.dylib`):**
   - Launched via [`scripts/run.sh`](scripts/run.sh) (`LD_PRELOAD` on Linux, `DYLD_INSERT_LIBRARIES` on macOS, auto-detecting native `arm64` vs Rosetta `x86_64` via `lipo -archs`).
-  - Intercepts both `dlopen`/`dlsym` lookups (Linux exported `dlsym` via `dlvsym`, macOS `__DATA,__interpose`) and flat symbols for Mono (`mono_set_assemblies_path`, `mono_jit_init_version`) and CoreCLR (`coreclr_initialize` `APP_PATHS` + TPA + `coreclr_create_delegate`).
+  - Intercepts both `dlopen`/`dlsym` lookups (Linux exported `dlsym` via `dlvsym`, macOS `__DATA,__interpose`) and flat symbols for Mono (`mono_set_assemblies_path`, `mono_set_assemblies_path_null_separated`, `mono_jit_init_version`) and CoreCLR (`coreclr_initialize` `APP_PATHS` + TPA + `coreclr_create_delegate`).
   - Redirects post-init read-only `open`/`open64` opens on existing non-BCL `Managed/<Name>.dll` to `Mods/.modtek/AssembliesShimmed|Injected` (and `Mods/ModTek/AssembliesOverride`) once `Doorstop.Entrypoint.Start` completes.
 
 ## Testing & Building Locally

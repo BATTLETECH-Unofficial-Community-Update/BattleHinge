@@ -2,8 +2,16 @@
 #define BH_CONFIG_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #define BH_MAX_PATH 1024
+#define BH_MAX_PATH_LIST 1024
+#define BH_MAX_ASSEMBLY_PATH_RULES 32
+
+typedef struct bh_assembly_path_rule {
+    char key[64];
+    char value[BH_MAX_PATH_LIST];
+} bh_assembly_path_rule;
 
 typedef struct bh_config {
     int enabled;
@@ -14,11 +22,59 @@ typedef struct bh_config {
     char mono_debug_address[128];
     int mono_debug_suspend;
     char coreclr_platform_subdir[128];
+    bh_assembly_path_rule assembly_path_rules[BH_MAX_ASSEMBLY_PATH_RULES];
+    int assembly_path_rule_count;
 } bh_config;
+
+typedef struct bh_effective_paths {
+    char mono_override[BH_MAX_PATH_LIST];
+    char mono_fallback[BH_MAX_PATH_LIST];
+    char coreclr_override[BH_MAX_PATH_LIST];
+    char coreclr_fallback[BH_MAX_PATH_LIST];
+    int override_from_assembly_paths;
+    int fallback_from_assembly_paths;
+} bh_effective_paths;
+
+typedef void (*bh_resolve_single_path_fn)(const char *raw, char *out, size_t out_cap);
 
 void bh_config_defaults(bh_config *cfg);
 int bh_config_load(const char *ini_path, bh_config *cfg);
 void bh_config_apply_env(bh_config *cfg);
+
+int bh_detect_unity_version_buffer(const unsigned char *buf, size_t len, char *out, size_t out_cap);
+int bh_detect_unity_version_stream(FILE *f, char *out, size_t out_cap);
+int bh_detect_unity_version_file(const char *path, char *out, size_t out_cap);
+
+int bh_config_resolve_assembly_paths(
+    const bh_config *cfg,
+    const char *unity_version,
+    const char *mode,
+    char *out,
+    size_t out_cap
+);
+
+void bh_resolve_path_list(
+    const char *csv_paths,
+    const char *base_dir,
+    char path_sep,
+    char list_sep,
+    bh_resolve_single_path_fn custom_resolver,
+    char *out,
+    size_t out_cap
+);
+
+void bh_resolve_effective_paths(
+    const bh_config *cfg,
+    const char *unity_version,
+    const char *game_dir,
+    const char *platform_dir,
+    const char *target_dir,
+    char path_sep,
+    char list_sep,
+    int case_insensitive,
+    bh_resolve_single_path_fn custom_resolver,
+    bh_effective_paths *out
+);
 
 int bh_strcasecmp(const char *a, const char *b);
 int bh_strncasecmp(const char *a, const char *b, size_t n);
