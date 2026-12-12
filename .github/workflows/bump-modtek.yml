@@ -1,0 +1,119 @@
+name: Bump ModTek BattleHinge version
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'BattleHinge release version (e.g. 0.3.2 or v0.3.2)'
+        required: true
+        type: string
+    secrets:
+      MODTEK_PR_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'BattleHinge release version (e.g. 0.3.2 or v0.3.2)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bump-modtek:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate version and token
+        id: prep
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          MODTEK_PR_TOKEN: ${{ secrets.MODTEK_PR_TOKEN }}
+        run: |
+          set -eu
+          VER="${INPUT_VERSION#v}"
+          if ! [[ "${VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]]; then
+            echo "::error::Invalid BattleHinge version '${INPUT_VERSION}'."
+            exit 1
+          fi
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+
+          if [ -z "${MODTEK_PR_TOKEN}" ]; then
+            if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "::error::Missing MODTEK_PR_TOKEN secret. Add a fine-grained PAT for BATTLETECH-Unofficial-Community-Update/ModTek with 'Contents: Read and write' and 'Pull requests: Read and write' permissions."
+              exit 1
+            fi
+            echo "::warning::MODTEK_PR_TOKEN secret is not set; skipping automated ModTek version bump PR."
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "skip=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout ModTek
+        if: steps.prep.outputs.skip != 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: BATTLETECH-Unofficial-Community-Update/ModTek
+          ref: master
+          token: ${{ secrets.MODTEK_PR_TOKEN }}
+          path: modtek
+
+      - name: Update BattleHingeVersion and open PR
+        if: steps.prep.outputs.skip != 'true'
+        working-directory: modtek
+        env:
+          VER: ${{ steps.prep.outputs.version }}
+          GH_TOKEN: ${{ secrets.MODTEK_PR_TOKEN }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          ver = os.environ["VER"]
+          csproj = pathlib.Path("ModTek.Preloader/ModTek.Preloader.csproj")
+          text = csproj.read_text(encoding="utf-8")
+          pattern = re.compile(r"(<BattleHingeVersion>)([^<]+)(</BattleHingeVersion>)")
+          matches = list(pattern.finditer(text))
+          if len(matches) != 1:
+              print(f"::error::Expected 1 <BattleHingeVersion> element in {csproj}, found {len(matches)}.", file=sys.stderr)
+              sys.exit(1)
+
+          current = matches[0].group(2).strip()
+          if current == ver:
+              print(f"ModTek.Preloader.csproj already pins BattleHingeVersion={ver}.")
+              sys.exit(0)
+
+          updated = pattern.sub(rf"\g<1>{ver}\g<3>", text, count=1)
+          csproj.write_text(updated, encoding="utf-8")
+          print(f"Updated BattleHingeVersion: {current} -> {ver}")
+          PY
+
+          if git diff --quiet ModTek.Preloader/ModTek.Preloader.csproj; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          BRANCH="chore/bump-battlehinge-${VER}"
+          git checkout -B "${BRANCH}"
+          git add ModTek.Preloader/ModTek.Preloader.csproj
+          git commit -m "chore: bump BattleHinge to v${VER}"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          PR_URL="$(gh pr list --repo BATTLETECH-Unofficial-Community-Update/ModTek --head "${BRANCH}" --state open --json url --jq '.[0].url')"
+          if [ -z "${PR_URL}" ]; then
+            gh pr create \
+              --repo BATTLETECH-Unofficial-Community-Update/ModTek \
+              --base master \
+              --head "${BRANCH}" \
+              --title "chore: bump BattleHinge to v${VER}" \
+              --body "Automated version bump for [BattleHinge v${VER}](https://github.com/BATTLETECH-Unofficial-Community-Update/BattleHinge/releases/tag/v${VER})."
+          else
+            echo "Updated existing PR: ${PR_URL}"
+          fi
