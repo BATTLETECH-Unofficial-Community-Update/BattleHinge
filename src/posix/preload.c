@@ -381,6 +381,9 @@ static void populate_mono_api(void *handle)
     if (!g_mono_api.debug_init) {
         g_mono_api.debug_init = (bh_mono_debug_init_fn)bh_next_sym(lookup, "mono_debug_init");
     }
+    if (!g_mono_api.config_parse) {
+        g_mono_api.config_parse = (bh_mono_config_parse_fn)bh_next_sym(lookup, "mono_config_parse");
+    }
     if (!g_mono_api.domain_assembly_open) {
         g_mono_api.domain_assembly_open = (bh_mono_domain_assembly_open_fn)bh_next_sym(lookup, "mono_domain_assembly_open");
     }

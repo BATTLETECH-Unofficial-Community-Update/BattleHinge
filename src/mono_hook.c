@@ -155,6 +155,11 @@ bh_mono_domain *bh_mono_on_jit_init(
         return domain;
     }
 
+    if (api->config_parse) {
+        bh_log("mono: parsing default configuration");
+        api->config_parse(NULL);
+    }
+
     if (!api->domain_assembly_open || !api->assembly_get_image || !api->class_from_name
         || !api->class_get_method_from_name || !api->runtime_invoke) {
         bh_log("mono: required Mono embedding exports missing; cannot invoke %s", target_abs_path);

@@ -51,6 +51,8 @@ static int mock_exists(const char *p)
 static int g_mono_parse_called;
 static int g_mono_debug_called;
 static int g_mono_jit_called;
+static int g_mono_config_called;
+static int g_mono_config_before_open;
 static int g_mono_invoke_called;
 static char g_mono_last_opt[256];
 static char g_mono_last_asm[256];
@@ -84,8 +86,16 @@ static bh_mono_domain *mock_jit_init_version(const char *name, const char *ver)
 static bh_mono_assembly *mock_domain_assembly_open(bh_mono_domain *dom, const char *path)
 {
     (void)dom;
+    g_mono_config_before_open = g_mono_config_called == 1;
     snprintf(g_mono_last_asm, sizeof(g_mono_last_asm), "%s", path);
     return g_mono_asm_buf;
+}
+
+static void mock_config_parse(const char *filename)
+{
+    if (!filename && g_mono_jit_called == 1) {
+        g_mono_config_called++;
+    }
 }
 
 static bh_mono_image *mock_assembly_get_image(bh_mono_assembly *a)
@@ -371,6 +381,7 @@ int main(void)
     api.jit_init_version = mock_jit_init_version;
     api.jit_parse_options = mock_jit_parse_options;
     api.debug_init = mock_debug_init;
+    api.config_parse = mock_config_parse;
     api.domain_assembly_open = mock_domain_assembly_open;
     api.assembly_get_image = mock_assembly_get_image;
     api.class_from_name = mock_class_from_name;
@@ -379,6 +390,7 @@ int main(void)
 
     void *dom = bh_mono_on_jit_init(&api, &cfg, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll", "Unity Root Domain", "v4.0.30319");
     check("mono-jit-returned-domain", dom == g_mono_domain_buf);
+    check("mono-config-parsed-before-open", g_mono_config_before_open);
     check("mono-debugger-agent-option", g_mono_parse_called == 1 && strcmp(g_mono_last_opt, "--debugger-agent=transport=dt_socket,server=y,address=127.0.0.1:55559,suspend=n") == 0);
     check("mono-debug-init-called", g_mono_debug_called == 1);
     check("mono-doorstop-start-invoked", g_mono_invoke_called == 1 && strcmp(g_mono_last_asm, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll") == 0);
