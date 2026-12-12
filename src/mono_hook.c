@@ -7,6 +7,31 @@
 
 #define BH_MONO_DEBUG_FORMAT_MONO 1
 
+static int g_mono_bootstrapped;
+
+static void derive_app_base_dir(const char *app_path, char *base_dir, size_t cap)
+{
+    if (!base_dir || cap == 0) {
+        return;
+    }
+    snprintf(base_dir, cap, "%s", app_path ? app_path : "");
+    char *slash = NULL;
+    for (char *p = base_dir; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            slash = p;
+        }
+    }
+    if (!slash) {
+        snprintf(base_dir, cap, "%s", ".");
+        return;
+    }
+    if (slash == base_dir || (slash == base_dir + 2 && base_dir[1] == ':')) {
+        slash[1] = '\0';
+        return;
+    }
+    *slash = '\0';
+}
+
 static void append_list_entries_null_sep(char *out, size_t *used, const char *abs_list, char list_sep)
 {
     if (!abs_list || !abs_list[0]) {
@@ -123,6 +148,7 @@ bh_mono_domain *bh_mono_on_jit_init(
     const bh_mono_api *api,
     const bh_config *cfg,
     const char *target_abs_path,
+    const char *app_path,
     const char *root_domain_name,
     const char *runtime_version
 )
@@ -132,7 +158,7 @@ bh_mono_domain *bh_mono_on_jit_init(
         return NULL;
     }
 
-    if (cfg && cfg->mono_debug_enabled && api->jit_parse_options) {
+    if (!g_mono_bootstrapped && cfg && cfg->mono_debug_enabled && api->jit_parse_options) {
         char dbg_opt[256];
         snprintf(
             dbg_opt,
@@ -153,6 +179,31 @@ bh_mono_domain *bh_mono_on_jit_init(
     bh_log("mono_jit_init_version(%s, %s) -> %p", root_domain_name ? root_domain_name : "", runtime_version ? runtime_version : "", domain);
     if (!domain || !target_abs_path || !target_abs_path[0]) {
         return domain;
+    }
+    if (g_mono_bootstrapped) {
+        bh_log("mono: already bootstrapped; skipping");
+        return domain;
+    }
+    g_mono_bootstrapped = 1;
+
+    if (api->thread_set_main && api->thread_current) {
+        bh_mono_thread *t = api->thread_current();
+        if (t) {
+            api->thread_set_main(t);
+        }
+    }
+
+    if (api->domain_set_config && app_path && app_path[0]) {
+        char config_path[BH_MAX_PATH];
+        size_t alen = strlen(app_path);
+        if (alen + sizeof(".config") <= sizeof(config_path)) {
+            memcpy(config_path, app_path, alen);
+            memcpy(config_path + alen, ".config", sizeof(".config"));
+            char base_dir[BH_MAX_PATH];
+            derive_app_base_dir(app_path, base_dir, sizeof(base_dir));
+            bh_log("mono: domain config base=%s config=%s", base_dir, config_path);
+            api->domain_set_config(domain, base_dir, config_path);
+        }
     }
 
     if (api->config_parse) {

@@ -14,6 +14,7 @@
 void *bh_proxy_ptrs[BH_PROXY_COUNT];
 
 static bh_config g_cfg;
+static char g_exe_path[BH_MAX_PATH];
 static char g_game_dir[BH_MAX_PATH];
 static char g_managed_dir[BH_MAX_PATH];
 static WCHAR g_managed_dir_w[BH_MAX_PATH];
@@ -315,7 +316,7 @@ static bh_mono_domain *hooked_mono_jit_init_version(const char *root_domain_name
     if (!g_search_paths_published) {
         publish_search_paths(g_managed_dir, 0, g_paths.mono_override, g_paths.mono_fallback);
     }
-    return bh_mono_on_jit_init(&g_mono_api, &g_cfg, g_target_path, root_domain_name, runtime_version);
+    return bh_mono_on_jit_init(&g_mono_api, &g_cfg, g_target_path, g_exe_path, root_domain_name, runtime_version);
 }
 
 static FARPROC WINAPI gpa_detour(HMODULE mod, LPCSTR name)
@@ -350,6 +351,10 @@ static FARPROC WINAPI gpa_detour(HMODULE mod, LPCSTR name)
         g_mono_api.jit_init_version = (bh_mono_jit_init_version_fn)p;
         g_mono_api.jit_parse_options = (bh_mono_jit_parse_options_fn)g_real_gpa(mod, "mono_jit_parse_options");
         g_mono_api.debug_init = (bh_mono_debug_init_fn)g_real_gpa(mod, "mono_debug_init");
+        g_mono_api.thread_current = (bh_mono_thread_current_fn)g_real_gpa(mod, "mono_thread_current");
+        g_mono_api.thread_set_main = (bh_mono_thread_set_main_fn)g_real_gpa(mod, "mono_thread_set_main");
+        g_mono_api.domain_set_config = (bh_mono_domain_set_config_fn)g_real_gpa(mod, "mono_domain_set_config");
+        g_mono_api.config_parse = (bh_mono_config_parse_fn)g_real_gpa(mod, "mono_config_parse");
         g_mono_api.domain_assembly_open = (bh_mono_domain_assembly_open_fn)g_real_gpa(mod, "mono_domain_assembly_open");
         g_mono_api.assembly_get_image = (bh_mono_assembly_get_image_fn)g_real_gpa(mod, "mono_assembly_get_image");
         g_mono_api.class_from_name = (bh_mono_class_from_name_fn)g_real_gpa(mod, "mono_class_from_name");
@@ -464,20 +469,19 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
 
     WCHAR exe_w[BH_MAX_PATH];
     GetModuleFileNameW(NULL, exe_w, BH_MAX_PATH);
-    WCHAR exe_dir_w[BH_MAX_PATH];
-    wcscpy_s(exe_dir_w, BH_MAX_PATH, exe_w);
-    WCHAR *last_slash = wcsrchr(exe_dir_w, L'\\');
-    if (last_slash) {
-        *last_slash = 0;
-    }
-
-    char *game_u8 = to_utf8(exe_dir_w);
-    if (!game_u8) {
+    char *exe_u8 = to_utf8(exe_w);
+    if (!exe_u8) {
         load_proxy();
         return TRUE;
     }
-    snprintf(g_game_dir, sizeof(g_game_dir), "%s", game_u8);
-    free(game_u8);
+    snprintf(g_exe_path, sizeof(g_exe_path), "%s", exe_u8);
+    free(exe_u8);
+
+    snprintf(g_game_dir, sizeof(g_game_dir), "%s", g_exe_path);
+    char *last_slash = strrchr(g_game_dir, '\\');
+    if (last_slash) {
+        *last_slash = '\0';
+    }
 
     char log_u8[BH_MAX_PATH];
     bh_join_path(log_u8, sizeof(log_u8), g_game_dir, "battlehinge.log", '\\');

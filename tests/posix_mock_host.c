@@ -105,7 +105,14 @@ int main(int argc, char **argv)
         char expected_target[1024];
         snprintf(expected_target, sizeof(expected_target), "%s/Mods/ModTek/lib/ModTek.Preloader.dll", game_dir);
 
+        char expected_cfg[1024];
+        snprintf(expected_cfg, sizeof(expected_cfg), "%s/posix_mock_host.config", game_dir);
+
         failures += expect_true(st->mono_start_calls == 1, "mono_start_calls != 1");
+        failures += expect_true(st->thread_main_set == 1, "thread_main_set != 1");
+        failures += expect_true(st->config_parsed == 1, "config_parsed != 1");
+        failures += expect_streq(st->domain_base_dir, game_dir, "domain_base_dir mismatch");
+        failures += expect_streq(st->domain_config_file, expected_cfg, "domain_config_file mismatch");
         failures += expect_streq(st->mono_assemblies_path, expected_paths, "mono_assemblies_path mismatch");
         failures += expect_streq(
             st->env_search_paths,

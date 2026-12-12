@@ -4,6 +4,7 @@
 #include "config.h"
 
 typedef void bh_mono_domain;
+typedef void bh_mono_thread;
 typedef void bh_mono_assembly;
 typedef void bh_mono_image;
 typedef void bh_mono_class;
@@ -16,6 +17,9 @@ typedef void (*bh_mono_set_assemblies_path_null_sep_fn)(const char *path);
 typedef bh_mono_domain *(*bh_mono_jit_init_version_fn)(const char *root_domain_name, const char *runtime_version);
 typedef void (*bh_mono_jit_parse_options_fn)(int argc, char *argv[]);
 typedef void (*bh_mono_debug_init_fn)(int format);
+typedef bh_mono_thread *(*bh_mono_thread_current_fn)(void);
+typedef void (*bh_mono_thread_set_main_fn)(bh_mono_thread *thread);
+typedef void (*bh_mono_domain_set_config_fn)(bh_mono_domain *domain, const char *base_dir, const char *config_file_name);
 typedef void (*bh_mono_config_parse_fn)(const char *filename);
 typedef bh_mono_assembly *(*bh_mono_domain_assembly_open_fn)(bh_mono_domain *domain, const char *name);
 typedef bh_mono_image *(*bh_mono_assembly_get_image_fn)(bh_mono_assembly *assembly);
@@ -32,6 +36,9 @@ typedef struct bh_mono_api {
     bh_mono_jit_init_version_fn jit_init_version;
     bh_mono_jit_parse_options_fn jit_parse_options;
     bh_mono_debug_init_fn debug_init;
+    bh_mono_thread_current_fn thread_current;
+    bh_mono_thread_set_main_fn thread_set_main;
+    bh_mono_domain_set_config_fn domain_set_config;
     bh_mono_config_parse_fn config_parse;
     bh_mono_domain_assembly_open_fn domain_assembly_open;
     bh_mono_assembly_get_image_fn assembly_get_image;
@@ -64,6 +71,7 @@ bh_mono_domain *bh_mono_on_jit_init(
     const bh_mono_api *api,
     const bh_config *cfg,
     const char *target_abs_path,
+    const char *app_path,
     const char *root_domain_name,
     const char *runtime_version
 );
