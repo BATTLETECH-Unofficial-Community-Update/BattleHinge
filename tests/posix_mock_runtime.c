@@ -6,6 +6,7 @@
 
 static bh_mock_state g_state;
 static int g_dummy_domain;
+static int g_dummy_thread;
 static int g_dummy_asm;
 static int g_dummy_img;
 static int g_dummy_klass;
@@ -46,6 +47,33 @@ void *mono_jit_init_version(const char *root_domain_name, const char *runtime_ve
     (void)root_domain_name;
     (void)runtime_version;
     return &g_dummy_domain;
+}
+
+void *mono_thread_current(void)
+{
+    return &g_dummy_thread;
+}
+
+void mono_thread_set_main(void *thread)
+{
+    if (thread == &g_dummy_thread) {
+        g_state.thread_main_set++;
+    }
+}
+
+void mono_domain_set_config(void *domain, const char *base_dir, const char *config_file_name)
+{
+    if (domain == &g_dummy_domain) {
+        snprintf(g_state.domain_base_dir, sizeof(g_state.domain_base_dir), "%s", base_dir ? base_dir : "");
+        snprintf(g_state.domain_config_file, sizeof(g_state.domain_config_file), "%s", config_file_name ? config_file_name : "");
+    }
+}
+
+void mono_config_parse(const char *filename)
+{
+    if (!filename) {
+        g_state.config_parsed++;
+    }
 }
 
 void *mono_domain_assembly_open(void *domain, const char *name)

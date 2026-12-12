@@ -381,6 +381,15 @@ static void populate_mono_api(void *handle)
     if (!g_mono_api.debug_init) {
         g_mono_api.debug_init = (bh_mono_debug_init_fn)bh_next_sym(lookup, "mono_debug_init");
     }
+    if (!g_mono_api.thread_current) {
+        g_mono_api.thread_current = (bh_mono_thread_current_fn)bh_next_sym(lookup, "mono_thread_current");
+    }
+    if (!g_mono_api.thread_set_main) {
+        g_mono_api.thread_set_main = (bh_mono_thread_set_main_fn)bh_next_sym(lookup, "mono_thread_set_main");
+    }
+    if (!g_mono_api.domain_set_config) {
+        g_mono_api.domain_set_config = (bh_mono_domain_set_config_fn)bh_next_sym(lookup, "mono_domain_set_config");
+    }
     if (!g_mono_api.config_parse) {
         g_mono_api.config_parse = (bh_mono_config_parse_fn)bh_next_sym(lookup, "mono_config_parse");
     }
@@ -497,7 +506,7 @@ static bh_mono_domain *bh_hooked_mono_jit_init_version(const char *root_domain_n
     if (!g_search_paths_published) {
         publish_search_paths(g_managed_dir, 0, g_paths.mono_override, g_paths.mono_fallback);
     }
-    return bh_mono_on_jit_init(&g_mono_api, &g_cfg, g_target_path, root_domain_name, runtime_version);
+    return bh_mono_on_jit_init(&g_mono_api, &g_cfg, g_target_path, g_exe_path, root_domain_name, runtime_version);
 }
 
 static int bh_hooked_coreclr_initialize(

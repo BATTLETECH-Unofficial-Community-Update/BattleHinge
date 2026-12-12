@@ -51,12 +51,17 @@ static int mock_exists(const char *p)
 static int g_mono_parse_called;
 static int g_mono_debug_called;
 static int g_mono_jit_called;
+static int g_mono_thread_main_called;
+static int g_mono_domain_cfg_called;
 static int g_mono_config_called;
-static int g_mono_config_before_open;
+static int g_mono_init_order_ok;
 static int g_mono_invoke_called;
 static char g_mono_last_opt[256];
 static char g_mono_last_asm[256];
+static char g_mono_last_base_dir[256];
+static char g_mono_last_cfg_file[256];
 static char g_mono_domain_buf[16];
+static char g_mono_thread_buf[16];
 static char g_mono_asm_buf[16];
 static char g_mono_img_buf[16];
 static char g_mono_class_buf[16];
@@ -83,17 +88,38 @@ static bh_mono_domain *mock_jit_init_version(const char *name, const char *ver)
     return g_mono_domain_buf;
 }
 
+static bh_mono_thread *mock_thread_current(void)
+{
+    return g_mono_thread_buf;
+}
+
+static void mock_thread_set_main(bh_mono_thread *t)
+{
+    if (t == g_mono_thread_buf && g_mono_jit_called == 1 && g_mono_domain_cfg_called == 0 && g_mono_config_called == 0) {
+        g_mono_thread_main_called++;
+    }
+}
+
+static void mock_domain_set_config(bh_mono_domain *dom, const char *base_dir, const char *config_file)
+{
+    if (dom == g_mono_domain_buf && g_mono_thread_main_called == 1 && g_mono_config_called == 0) {
+        g_mono_domain_cfg_called++;
+        snprintf(g_mono_last_base_dir, sizeof(g_mono_last_base_dir), "%s", base_dir ? base_dir : "");
+        snprintf(g_mono_last_cfg_file, sizeof(g_mono_last_cfg_file), "%s", config_file ? config_file : "");
+    }
+}
+
 static bh_mono_assembly *mock_domain_assembly_open(bh_mono_domain *dom, const char *path)
 {
     (void)dom;
-    g_mono_config_before_open = g_mono_config_called == 1;
+    g_mono_init_order_ok = (g_mono_thread_main_called == 1 && g_mono_domain_cfg_called == 1 && g_mono_config_called == 1);
     snprintf(g_mono_last_asm, sizeof(g_mono_last_asm), "%s", path);
     return g_mono_asm_buf;
 }
 
 static void mock_config_parse(const char *filename)
 {
-    if (!filename && g_mono_jit_called == 1) {
+    if (!filename && g_mono_domain_cfg_called == 1) {
         g_mono_config_called++;
     }
 }
@@ -381,6 +407,9 @@ int main(void)
     api.jit_init_version = mock_jit_init_version;
     api.jit_parse_options = mock_jit_parse_options;
     api.debug_init = mock_debug_init;
+    api.thread_current = mock_thread_current;
+    api.thread_set_main = mock_thread_set_main;
+    api.domain_set_config = mock_domain_set_config;
     api.config_parse = mock_config_parse;
     api.domain_assembly_open = mock_domain_assembly_open;
     api.assembly_get_image = mock_assembly_get_image;
@@ -388,12 +417,20 @@ int main(void)
     api.class_get_method_from_name = mock_class_get_method_from_name;
     api.runtime_invoke = mock_runtime_invoke;
 
-    void *dom = bh_mono_on_jit_init(&api, &cfg, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll", "Unity Root Domain", "v4.0.30319");
+    void *dom = bh_mono_on_jit_init(&api, &cfg, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll", "C:\\Game\\BattleTech.exe", "Unity Root Domain", "v4.0.30319");
     check("mono-jit-returned-domain", dom == g_mono_domain_buf);
-    check("mono-config-parsed-before-open", g_mono_config_before_open);
+    check("mono-doorstop-init-order", g_mono_init_order_ok);
+    check(
+        "mono-domain-set-config-paths",
+        strcmp(g_mono_last_base_dir, "C:\\Game") == 0
+        && strcmp(g_mono_last_cfg_file, "C:\\Game\\BattleTech.exe.config") == 0
+    );
     check("mono-debugger-agent-option", g_mono_parse_called == 1 && strcmp(g_mono_last_opt, "--debugger-agent=transport=dt_socket,server=y,address=127.0.0.1:55559,suspend=n") == 0);
     check("mono-debug-init-called", g_mono_debug_called == 1);
     check("mono-doorstop-start-invoked", g_mono_invoke_called == 1 && strcmp(g_mono_last_asm, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll") == 0);
+
+    void *dom2 = bh_mono_on_jit_init(&api, &cfg, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll", "C:\\Game\\BattleTech.exe", "Child Domain", "v4.0.30319");
+    check("mono-oneshot-bootstrap-guard", dom2 == g_mono_domain_buf && g_mono_jit_called == 2 && g_mono_invoke_called == 1);
 
     /* 4. CoreCLR platform dir resolution + APP_PATHS + TPA + post-init redirect */
     reset_mock_paths();
