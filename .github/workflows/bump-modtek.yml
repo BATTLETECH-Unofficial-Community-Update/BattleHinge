@@ -106,14 +106,15 @@ jobs:
           git commit -m "chore: bump BattleHinge to v${VER}"
           git push --force origin "HEAD:refs/heads/${BRANCH}"
 
-          PR_URL="$(gh pr list --repo BATTLETECH-Unofficial-Community-Update/ModTek --head "${BRANCH}" --state open --json url --jq '.[0].url')"
+          PR_URL="$(gh api "repos/BATTLETECH-Unofficial-Community-Update/ModTek/pulls?state=open&head=BATTLETECH-Unofficial-Community-Update:${BRANCH}" --jq '.[0].html_url // empty')"
           if [ -z "${PR_URL}" ]; then
-            gh pr create \
-              --repo BATTLETECH-Unofficial-Community-Update/ModTek \
-              --base master \
-              --head "${BRANCH}" \
-              --title "chore: bump BattleHinge to v${VER}" \
-              --body "Automated version bump for [BattleHinge v${VER}](https://github.com/BATTLETECH-Unofficial-Community-Update/BattleHinge/releases/tag/v${VER})."
+            PR_URL="$(gh api -X POST repos/BATTLETECH-Unofficial-Community-Update/ModTek/pulls \
+              -f title="chore: bump BattleHinge to v${VER}" \
+              -f head="${BRANCH}" \
+              -f base="master" \
+              -f body="Automated version bump for [BattleHinge v${VER}](https://github.com/BATTLETECH-Unofficial-Community-Update/BattleHinge/releases/tag/v${VER})." \
+              --jq '.html_url')"
+            echo "Opened PR: ${PR_URL}"
           else
             echo "Updated existing PR: ${PR_URL}"
           fi
