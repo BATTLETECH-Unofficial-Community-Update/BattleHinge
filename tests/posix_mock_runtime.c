@@ -1,6 +1,7 @@
 #include "posix_mock_runtime.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static bh_mock_state g_state;
@@ -11,8 +12,15 @@ static int g_dummy_klass;
 static int g_dummy_method;
 static int g_dummy_host;
 
+static void capture_env_search_paths(void)
+{
+    const char *v = getenv("BH_ASSEMBLY_SEARCH_PATHS");
+    snprintf(g_state.env_search_paths, sizeof(g_state.env_search_paths), "%s", v ? v : "");
+}
+
 static void mock_coreclr_start(void)
 {
+    capture_env_search_paths();
     g_state.coreclr_start_calls++;
 }
 
@@ -79,6 +87,7 @@ void *mono_runtime_invoke(void *method, void *obj, void **params, void **exc)
     if (exc) {
         *exc = NULL;
     }
+    capture_env_search_paths();
     g_state.mono_start_calls++;
     return NULL;
 }

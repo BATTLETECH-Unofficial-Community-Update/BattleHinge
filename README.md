@@ -4,11 +4,13 @@ A minimal, clean-room LGPL-2.1 native bootstrapper built specifically for **HBS 
 
 ## What It Supports
 
-- **Configuration (`doorstop_config.ini` + POSIX env overrides for drop-in ModTek compatibility):**
+- **Configuration (`doorstop_config.ini`):**
   - `[General]` `enabled`, `target_assembly` (defaults to `Mods/ModTek/lib/ModTek.Preloader.dll`)
   - `[AssemblyPaths]` per-Unity-version `<version>.override` and `<version>.fallback` comma-separated path lists (detects `\d{4,}\.\d{1,}\.\d+[a-z]\d+` from the Unity player binary or executable, preferring `<version>_<12-hex>` over bare strings, and resolves `major.minor.patch` > `major.minor` > `major` independently per mode; an empty value disables paths for that mode, while an absent key falls back to a less-specific key or the legacy `[UnityMono]`/`[CoreCLR]` settings)
   - `[UnityMono]` `debug_enabled`, `debug_address`, `debug_suspend` (plus legacy `dll_search_path_override`, `dll_search_path_fallback`)
-  - `[CoreCLR]` legacy `platform_lib_dir` (defaults to `coreclr10`, falling back to `net10` if present; env override `BH_CORECLR_PLATFORM_DIR`)
+  - `[CoreCLR]` legacy `platform_lib_dir` (defaults to `coreclr10`, falling back to `net10` if present)
+- **ModTek handoff (`BH_ASSEMBLY_SEARCH_PATHS`):**
+  - Before invoking `Doorstop.Entrypoint.Start`, BattleHinge exports `BH_ASSEMBLY_SEARCH_PATHS` containing the ordered game-relative search directories (`override...`, Unity's original paths such as `Managed/`, then `fallback...`), separated by `;` on Windows and `:` on Linux/macOS.
 - **Windows x64 (`winhttp.dll` proxy):**
   - Proxies all 92 System32 `winhttp.dll` exports with static CRT linking (`KERNEL32.dll` import only).
   - Hooks `UnityPlayer.dll`'s `GetProcAddress` IAT directly (no `GetCommandLine` hook required, so it works on retail Unity 2018, Unity 6, and Unity 7 alike).

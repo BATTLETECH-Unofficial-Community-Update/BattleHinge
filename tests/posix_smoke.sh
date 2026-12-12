@@ -70,25 +70,22 @@ debug_address=127.0.0.1:55555
 debug_suspend=false
 EOF
 
+cp "${MOCK_HOST}" "${TMP_GAME}/posix_mock_host"
+chmod +x "${TMP_GAME}/posix_mock_host"
+
 run_preloaded() {
   local mode="$1"
-  local extra_enabled="$2"
-  local log_file="${TMP_GAME}/bh-${mode}.log"
+  local log_file="${TMP_GAME}/battlehinge.log"
+  rm -f "${log_file}"
   if [ "${OS_NAME}" = "Darwin" ]; then
-    if ! BH_GAME_DIR="${TMP_GAME}" \
-      BH_LOG_PATH="${log_file}" \
-      DOORSTOP_ENABLED="${extra_enabled}" \
-      DYLD_INSERT_LIBRARIES="${BH_LIB}" \
-      "${MOCK_HOST}" "${MOCK_RT}" "${mode}" "${TMP_GAME}"; then
+    if ! DYLD_INSERT_LIBRARIES="${BH_LIB}" \
+      "${TMP_GAME}/posix_mock_host" "${MOCK_RT}" "${mode}" "${TMP_GAME}"; then
       cat "${log_file}" >&2 || true
       exit 1
     fi
   else
-    if ! BH_GAME_DIR="${TMP_GAME}" \
-      BH_LOG_PATH="${log_file}" \
-      DOORSTOP_ENABLED="${extra_enabled}" \
-      LD_PRELOAD="${BH_LIB}" \
-      "${MOCK_HOST}" "${MOCK_RT}" "${mode}" "${TMP_GAME}"; then
+    if ! LD_PRELOAD="${BH_LIB}" \
+      "${TMP_GAME}/posix_mock_host" "${MOCK_RT}" "${mode}" "${TMP_GAME}"; then
       cat "${log_file}" >&2 || true
       exit 1
     fi
@@ -96,18 +93,24 @@ run_preloaded() {
 }
 
 printf 'mock\0002018.4.2f1_d6fb3630ea75\000end' > "${TMP_GAME}/${PLAYER_BIN}"
-run_preloaded mono 1
-grep -q "posix unity version=2018.4.2f1" "${TMP_GAME}/bh-mono.log"
-grep -q "posix dlsym: wrapped mono_jit_init_version" "${TMP_GAME}/bh-mono.log"
+run_preloaded mono
+grep -q "posix unity version=2018.4.2f1" "${TMP_GAME}/battlehinge.log"
+grep -q "BH_ASSEMBLY_SEARCH_PATHS=Mods/ModTek/lib/u2018:Mods/ModTek/lib:Managed:Mods/ModTek/lib/u2018/fallback" "${TMP_GAME}/battlehinge.log"
+grep -q "posix dlsym: wrapped mono_jit_init_version" "${TMP_GAME}/battlehinge.log"
 
 printf '2018.3.0a1\0007000.0.0a23_44b2333ec962\000end' > "${TMP_GAME}/${PLAYER_BIN}"
-run_preloaded coreclr 1
-grep -q "posix unity version=7000.0.0a23" "${TMP_GAME}/bh-coreclr.log"
-grep -q "posix dlsym: wrapped coreclr_initialize" "${TMP_GAME}/bh-coreclr.log"
-grep -q "coreclr TPA:" "${TMP_GAME}/bh-coreclr.log"
-grep -q "AssembliesShimmed/Assembly-CSharp.dll" "${TMP_GAME}/bh-coreclr.log"
+run_preloaded coreclr
+grep -q "posix unity version=7000.0.0a23" "${TMP_GAME}/battlehinge.log"
+grep -q "BH_ASSEMBLY_SEARCH_PATHS=Mods/ModTek/lib/u7:Mods/ModTek/lib:Managed" "${TMP_GAME}/battlehinge.log"
+grep -q "posix dlsym: wrapped coreclr_initialize" "${TMP_GAME}/battlehinge.log"
+grep -q "coreclr TPA:" "${TMP_GAME}/battlehinge.log"
+grep -q "AssembliesShimmed/Assembly-CSharp.dll" "${TMP_GAME}/battlehinge.log"
 
-run_preloaded disabled 0
-grep -q "mods off" "${TMP_GAME}/bh-disabled.log"
+cat > "${TMP_GAME}/doorstop_config.ini" << 'EOF'
+[General]
+enabled=false
+EOF
+run_preloaded disabled
+grep -q "mods off" "${TMP_GAME}/battlehinge.log"
 
 echo "POSIX SMOKE RESULT: PASS"

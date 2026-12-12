@@ -85,7 +85,9 @@ int main(int argc, char **argv)
     int failures = 0;
 
     if (strcmp(mode, "mono") == 0) {
-        p_set_path("/orig/Managed:/orig/Other");
+        char orig_mono[2048];
+        snprintf(orig_mono, sizeof(orig_mono), "%s/Managed:/orig/Other", game_dir);
+        p_set_path(orig_mono);
         void *dom = p_jit_init("BattleTech", "v4.0.30319");
         failures += expect_true(dom != NULL, "mono_jit_init_version returned NULL");
 
@@ -94,7 +96,8 @@ int main(int argc, char **argv)
         snprintf(
             expected_paths,
             sizeof(expected_paths),
-            "%s/Mods/ModTek/lib/u2018:%s/Mods/ModTek/lib:/orig/Managed:/orig/Other:%s/Mods/ModTek/lib/u2018/fallback",
+            "%s/Mods/ModTek/lib/u2018:%s/Mods/ModTek/lib:%s/Managed:/orig/Other:%s/Mods/ModTek/lib/u2018/fallback",
+            game_dir,
             game_dir,
             game_dir,
             game_dir
@@ -104,6 +107,11 @@ int main(int argc, char **argv)
 
         failures += expect_true(st->mono_start_calls == 1, "mono_start_calls != 1");
         failures += expect_streq(st->mono_assemblies_path, expected_paths, "mono_assemblies_path mismatch");
+        failures += expect_streq(
+            st->env_search_paths,
+            "Mods/ModTek/lib/u2018:Mods/ModTek/lib:Managed:Mods/ModTek/lib/u2018/fallback",
+            "mono BH_ASSEMBLY_SEARCH_PATHS mismatch"
+        );
         failures += expect_streq(st->opened_assembly, expected_target, "opened_assembly mismatch");
         failures += expect_true(st->debug_format == 1, "debug_format != 1");
         failures += expect_true(strstr(st->debug_opt, "address=127.0.0.1:55555,suspend=n") != NULL, "debug_opt mismatch");
@@ -158,6 +166,11 @@ int main(int argc, char **argv)
         failures += expect_true(st->coreclr_start_calls == 1, "coreclr_start_calls != 1");
         failures += expect_true(strcmp(st->app_paths, expected_app) == 0, "APP_PATHS rewrite mismatch");
         failures += expect_true(strcmp(st->tpa, expected_tpa) == 0, "TPA rewrite mismatch");
+        failures += expect_streq(
+            st->env_search_paths,
+            "Mods/ModTek/lib/u7:Mods/ModTek/lib:Managed",
+            "coreclr BH_ASSEMBLY_SEARCH_PATHS mismatch"
+        );
         failures += expect_true(strcmp(st->delegate_assembly, "ModTek.Preloader") == 0, "delegate_assembly mismatch");
         failures += expect_true(strcmp(st->delegate_type, "Doorstop.Entrypoint") == 0, "delegate_type mismatch");
         failures += expect_true(strcmp(st->delegate_method, "Start") == 0, "delegate_method mismatch");
@@ -193,6 +206,7 @@ int main(int argc, char **argv)
         failures += expect_true(st->coreclr_start_calls == 0, "disabled coreclr_start_calls != 0");
         failures += expect_true(strcmp(st->mono_assemblies_path, "/orig/Managed") == 0, "disabled mono path modified");
         failures += expect_true(strcmp(st->app_paths, "/orig/Managed") == 0, "disabled APP_PATHS modified");
+        failures += expect_true(getenv("BH_ASSEMBLY_SEARCH_PATHS") == NULL, "disabled set BH_ASSEMBLY_SEARCH_PATHS");
 
         char buf[64] = "";
         failures += expect_true(read_file_text(managed_asm, buf, sizeof(buf), 0) == 0, "disabled open failed");

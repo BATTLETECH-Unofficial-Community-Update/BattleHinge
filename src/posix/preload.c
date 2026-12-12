@@ -53,6 +53,7 @@ static char g_platform_dir[BH_MAX_PATH];
 static char g_target_asm[256];
 static char g_unity_version[64];
 static bh_effective_paths g_paths;
+static int g_search_paths_published;
 
 static bh_mono_api g_mono_api;
 static bh_coreclr_initialize_fn g_real_coreclr_init;
@@ -148,16 +149,6 @@ static void resolve_game_dir(void)
     }
 #endif
     snprintf(g_exe_path, sizeof(g_exe_path), "%s", exe);
-
-    const char *env_game = getenv("BH_GAME_DIR");
-    if (env_game && env_game[0]) {
-        snprintf(g_game_dir, sizeof(g_game_dir), "%s", env_game);
-        size_t len = strlen(g_game_dir);
-        while (len > 1 && g_game_dir[len - 1] == '/') {
-            g_game_dir[--len] = '\0';
-        }
-        return;
-    }
 
     char *slash = strrchr(exe, '/');
     if (slash) {
@@ -312,22 +303,16 @@ static void bh_posix_init(void)
 
     resolve_game_dir();
 
-    const char *env_log = getenv("BH_LOG_PATH");
     char log_path[BH_MAX_PATH];
-    if (env_log && env_log[0]) {
-        snprintf(log_path, sizeof(log_path), "%s", env_log);
-    } else {
-        bh_join_path(log_path, sizeof(log_path), g_game_dir, "battlehinge.log", '/');
-    }
+    bh_join_path(log_path, sizeof(log_path), g_game_dir, "battlehinge.log", '/');
     bh_log_init(log_path);
 
     char ini_path[BH_MAX_PATH];
     bh_join_path(ini_path, sizeof(ini_path), g_game_dir, "doorstop_config.ini", '/');
     bh_config_load(ini_path, &g_cfg);
-    bh_config_apply_env(&g_cfg);
 
     if (!g_cfg.enabled) {
-        bh_log("mods off: disabled via config/env");
+        bh_log("mods off: doorstop_config.ini enabled=false");
         g_in_init = 0;
         return;
     }
@@ -422,6 +407,31 @@ static void populate_mono_api(void *handle)
     }
 }
 
+static void publish_search_paths(
+    const char *orig_paths,
+    int orig_is_null_sep,
+    const char *override_dirs,
+    const char *fallback_dirs
+)
+{
+    char buf[BH_MAX_PATH_LIST];
+    bh_build_relative_search_paths(
+        g_game_dir,
+        override_dirs,
+        orig_paths,
+        orig_is_null_sep,
+        fallback_dirs,
+        '/',
+        ':',
+        BH_CASE_INSENSITIVE_PATHS,
+        buf,
+        sizeof(buf)
+    );
+    setenv("BH_ASSEMBLY_SEARCH_PATHS", buf, 1);
+    g_search_paths_published = 1;
+    bh_log("BH_ASSEMBLY_SEARCH_PATHS=%s", buf[0] ? buf : "(none)");
+}
+
 static void bh_hooked_mono_set_assemblies_path(const char *path)
 {
     bh_posix_init();
@@ -432,6 +442,7 @@ static void bh_hooked_mono_set_assemblies_path(const char *path)
         return;
     }
     if (g_active) {
+        publish_search_paths(path, 0, g_paths.mono_override, g_paths.mono_fallback);
         char *combined = bh_mono_rewrite_assemblies_path(path, g_paths.mono_override, g_paths.mono_fallback, ':');
         if (combined) {
             bh_log(
@@ -457,6 +468,7 @@ static void bh_hooked_mono_set_assemblies_path_null_sep(const char *path)
         return;
     }
     if (g_active) {
+        publish_search_paths(path, 1, g_paths.mono_override, g_paths.mono_fallback);
         char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_paths.mono_override, g_paths.mono_fallback, ':');
         if (combined) {
             bh_log(
@@ -478,6 +490,9 @@ static bh_mono_domain *bh_hooked_mono_jit_init_version(const char *root_domain_n
     populate_mono_api(RTLD_NEXT);
     if (!g_active) {
         return g_mono_api.jit_init_version ? g_mono_api.jit_init_version(root_domain_name, runtime_version) : NULL;
+    }
+    if (!g_search_paths_published) {
+        publish_search_paths(g_managed_dir, 0, g_paths.mono_override, g_paths.mono_fallback);
     }
     return bh_mono_on_jit_init(&g_mono_api, &g_cfg, g_target_path, root_domain_name, runtime_version);
 }
@@ -513,9 +528,11 @@ static int bh_hooked_coreclr_initialize(
 
     char *alloc_app_paths = NULL;
     char *alloc_tpa = NULL;
+    const char *orig_app_paths = NULL;
     for (int i = 0; i < property_count; i++) {
         v2[i] = property_values[i];
         if (strcmp(property_keys[i], "APP_PATHS") == 0) {
+            orig_app_paths = property_values[i];
             alloc_app_paths = bh_coreclr_rewrite_app_paths(
                 property_values[i],
                 g_paths.coreclr_override,
@@ -542,6 +559,13 @@ static int bh_hooked_coreclr_initialize(
             }
         }
     }
+
+    publish_search_paths(
+        (orig_app_paths && orig_app_paths[0]) ? orig_app_paths : g_managed_dir,
+        0,
+        g_paths.coreclr_override,
+        g_paths.coreclr_fallback
+    );
 
     int rc = g_real_coreclr_init(exe_path, app_domain_friendly_name, property_count, property_keys, v2, host_handle, domain_id);
     free(alloc_app_paths);

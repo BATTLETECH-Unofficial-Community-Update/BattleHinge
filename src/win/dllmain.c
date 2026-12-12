@@ -24,6 +24,7 @@ static char g_platform_dir[BH_MAX_PATH];
 static char g_target_asm[256];
 static char g_unity_version[64];
 static bh_effective_paths g_paths;
+static int g_search_paths_published;
 
 static FARPROC (WINAPI *g_real_gpa)(HMODULE, LPCSTR);
 
@@ -171,6 +172,35 @@ static HMODULE WINAPI llexw_detour(LPCWSTR path, HANDLE file, DWORD flags)
     return g_real_llexw(maybe_redirect_managed_w(path, cand, BH_MAX_PATH, "LoadLibraryExW"), file, flags);
 }
 
+static void publish_search_paths(
+    const char *orig_paths,
+    int orig_is_null_sep,
+    const char *override_dirs,
+    const char *fallback_dirs
+)
+{
+    char buf[BH_MAX_PATH_LIST];
+    bh_build_relative_search_paths(
+        g_game_dir,
+        override_dirs,
+        orig_paths,
+        orig_is_null_sep,
+        fallback_dirs,
+        '\\',
+        ';',
+        1,
+        buf,
+        sizeof(buf)
+    );
+    WCHAR *w = to_wide(buf);
+    if (w) {
+        SetEnvironmentVariableW(L"BH_ASSEMBLY_SEARCH_PATHS", w);
+        free(w);
+    }
+    g_search_paths_published = 1;
+    bh_log("BH_ASSEMBLY_SEARCH_PATHS=%s", buf[0] ? buf : "(none)");
+}
+
 static int hooked_coreclr_init(
     const char *exe_path,
     const char *name,
@@ -188,10 +218,12 @@ static int hooked_coreclr_init(
 
     char *alloc_app_paths = NULL;
     char *alloc_tpa = NULL;
+    const char *orig_app_paths = NULL;
 
     for (int i = 0; i < n; i++) {
         v2[i] = values[i];
         if (strcmp(keys[i], "APP_PATHS") == 0) {
+            orig_app_paths = values[i];
             alloc_app_paths = bh_coreclr_rewrite_app_paths(
                 values[i],
                 g_paths.coreclr_override,
@@ -219,6 +251,13 @@ static int hooked_coreclr_init(
         }
     }
 
+    publish_search_paths(
+        (orig_app_paths && orig_app_paths[0]) ? orig_app_paths : g_managed_dir,
+        0,
+        g_paths.coreclr_override,
+        g_paths.coreclr_fallback
+    );
+
     int rc = g_real_coreclr_init(exe_path, name, n, keys, v2, host, domain);
     free(alloc_app_paths);
     free(alloc_tpa);
@@ -239,6 +278,7 @@ static int hooked_coreclr_init(
 
 static void hooked_mono_set_assemblies_path(const char *path)
 {
+    publish_search_paths(path, 0, g_paths.mono_override, g_paths.mono_fallback);
     char *combined = bh_mono_rewrite_assemblies_path(path, g_paths.mono_override, g_paths.mono_fallback, ';');
     if (combined) {
         bh_log(
@@ -255,6 +295,7 @@ static void hooked_mono_set_assemblies_path(const char *path)
 
 static void hooked_mono_set_assemblies_path_null_sep(const char *path)
 {
+    publish_search_paths(path, 1, g_paths.mono_override, g_paths.mono_fallback);
     char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_paths.mono_override, g_paths.mono_fallback, ';');
     if (combined) {
         bh_log(
@@ -271,6 +312,9 @@ static void hooked_mono_set_assemblies_path_null_sep(const char *path)
 
 static bh_mono_domain *hooked_mono_jit_init_version(const char *root_domain_name, const char *runtime_version)
 {
+    if (!g_search_paths_published) {
+        publish_search_paths(g_managed_dir, 0, g_paths.mono_override, g_paths.mono_fallback);
+    }
     return bh_mono_on_jit_init(&g_mono_api, &g_cfg, g_target_path, root_domain_name, runtime_version);
 }
 
@@ -444,7 +488,6 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
     char ini_u8[BH_MAX_PATH];
     bh_join_path(ini_u8, sizeof(ini_u8), g_game_dir, "doorstop_config.ini", '\\');
     bh_config_load(ini_u8, &g_cfg);
-    bh_config_apply_env(&g_cfg);
 
     bh_join_path(g_managed_dir, sizeof(g_managed_dir), g_game_dir, "Managed\\", '\\');
     if (!dir_exists_utf8(g_managed_dir)) {

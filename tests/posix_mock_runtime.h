@@ -13,6 +13,7 @@ typedef struct bh_mock_state {
     char delegate_assembly[256];
     char delegate_type[256];
     char delegate_method[256];
+    char env_search_paths[1024];
 } bh_mock_state;
 
 typedef const bh_mock_state *(*bh_mock_get_state_fn)(void);

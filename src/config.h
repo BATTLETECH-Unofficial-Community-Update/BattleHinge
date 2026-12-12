@@ -39,7 +39,6 @@ typedef void (*bh_resolve_single_path_fn)(const char *raw, char *out, size_t out
 
 void bh_config_defaults(bh_config *cfg);
 int bh_config_load(const char *ini_path, bh_config *cfg);
-void bh_config_apply_env(bh_config *cfg);
 
 int bh_detect_unity_version_buffer(const unsigned char *buf, size_t len, char *out, size_t out_cap);
 int bh_detect_unity_version_stream(FILE *f, char *out, size_t out_cap);
@@ -74,6 +73,19 @@ void bh_resolve_effective_paths(
     int case_insensitive,
     bh_resolve_single_path_fn custom_resolver,
     bh_effective_paths *out
+);
+
+void bh_build_relative_search_paths(
+    const char *game_dir,
+    const char *override_dirs,
+    const char *orig_paths,
+    int orig_is_null_sep,
+    const char *fallback_dirs,
+    char path_sep,
+    char list_sep,
+    int case_insensitive,
+    char *out,
+    size_t out_cap
 );
 
 int bh_strcasecmp(const char *a, const char *b);

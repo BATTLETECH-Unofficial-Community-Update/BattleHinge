@@ -262,6 +262,65 @@ int main(void)
         strcmp(resolved_list, "/opt/game/Mods/ModTek/lib/u6:/opt/game/Mods/ModTek/lib") == 0
     );
 
+    char search_paths[BH_MAX_PATH_LIST];
+    bh_build_relative_search_paths(
+        "C:\\Game",
+        "C:\\Game\\Mods\\ModTek\\lib\\u2018;C:\\Game\\Mods\\ModTek\\lib",
+        "C:/Game/BattleTech_Data/Managed;C:/Game/Mods/ModTek/lib;C:/Game2/Managed;C:/External/Mono",
+        0,
+        "C:\\Game\\Mods\\ModTek\\lib\\u2018\\fallback",
+        '\\',
+        ';',
+        1,
+        search_paths,
+        sizeof(search_paths)
+    );
+    check(
+        "build-relative-search-paths-win",
+        strcmp(
+            search_paths,
+            "Mods\\ModTek\\lib\\u2018;Mods\\ModTek\\lib;BattleTech_Data\\Managed;Mods\\ModTek\\lib\\u2018\\fallback"
+        ) == 0
+    );
+
+    const char win_null_orig[] = "C:\\Game\\Managed\0C:\\Game\\MonoBleedingEdge\0D:\\Outside\\Mono\0";
+    bh_build_relative_search_paths(
+        "C:\\Game",
+        "C:\\Game\\Mods\\ModTek\\lib\\u6",
+        win_null_orig,
+        1,
+        "",
+        '\\',
+        ';',
+        1,
+        search_paths,
+        sizeof(search_paths)
+    );
+    check(
+        "build-relative-search-paths-win-null-sep",
+        strcmp(search_paths, "Mods\\ModTek\\lib\\u6;Managed;MonoBleedingEdge") == 0
+    );
+
+    bh_build_relative_search_paths(
+        "/opt/game",
+        "/opt/game/Mods/ModTek/lib/u2018:/opt/game/Mods/ModTek/lib",
+        "/opt/game/Managed:/opt/outside:./Mods/Extra:../escape/bad",
+        0,
+        "/opt/game/Mods/ModTek/lib/u2018/fallback",
+        '/',
+        ':',
+        0,
+        search_paths,
+        sizeof(search_paths)
+    );
+    check(
+        "build-relative-search-paths-posix",
+        strcmp(
+            search_paths,
+            "Mods/ModTek/lib/u2018:Mods/ModTek/lib:Managed:Mods/Extra:Mods/ModTek/lib/u2018/fallback"
+        ) == 0
+    );
+
     /* 2. BCL filter */
     check("bcl-system-dll", bh_is_bcl_dll("System.dll") == 1);
     check("bcl-system-valuetuple", bh_is_bcl_dll("System.ValueTuple.dll") == 1);

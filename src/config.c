@@ -229,38 +229,6 @@ int bh_config_load(const char *ini_path, bh_config *cfg)
     return 1;
 }
 
-void bh_config_apply_env(bh_config *cfg)
-{
-    if (!cfg) {
-        return;
-    }
-    const char *v;
-    if ((v = getenv("DOORSTOP_ENABLED")) != NULL && v[0]) {
-        cfg->enabled = parse_bool(v, cfg->enabled);
-    }
-    if ((v = getenv("DOORSTOP_TARGET_ASSEMBLY")) != NULL && v[0]) {
-        snprintf(cfg->target_assembly, sizeof(cfg->target_assembly), "%s", v);
-    }
-    if ((v = getenv("DOORSTOP_MONO_DLL_SEARCH_PATH_OVERRIDE")) != NULL && v[0]) {
-        snprintf(cfg->mono_dll_search_path, sizeof(cfg->mono_dll_search_path), "%s", v);
-    }
-    if ((v = getenv("BH_MONO_DLL_SEARCH_PATH_FALLBACK")) != NULL && v[0]) {
-        snprintf(cfg->mono_dll_search_path_fallback, sizeof(cfg->mono_dll_search_path_fallback), "%s", v);
-    }
-    if ((v = getenv("DOORSTOP_MONO_DEBUG_ENABLED")) != NULL && v[0]) {
-        cfg->mono_debug_enabled = parse_bool(v, cfg->mono_debug_enabled);
-    }
-    if ((v = getenv("DOORSTOP_MONO_DEBUG_ADDRESS")) != NULL && v[0]) {
-        snprintf(cfg->mono_debug_address, sizeof(cfg->mono_debug_address), "%s", v);
-    }
-    if ((v = getenv("DOORSTOP_MONO_DEBUG_SUSPEND")) != NULL && v[0]) {
-        cfg->mono_debug_suspend = parse_bool(v, cfg->mono_debug_suspend);
-    }
-    if ((v = getenv("BH_CORECLR_PLATFORM_DIR")) != NULL && v[0]) {
-        snprintf(cfg->coreclr_platform_subdir, sizeof(cfg->coreclr_platform_subdir), "%s", v);
-    }
-}
-
 static int is_ascii_digit(unsigned char c)
 {
     return c >= '0' && c <= '9';
@@ -670,4 +638,169 @@ void bh_resolve_effective_paths(
     } else {
         bh_resolve_path_list(cfg->mono_dll_search_path_fallback, game_dir, path_sep, list_sep, custom_resolver, out->mono_fallback, sizeof(out->mono_fallback));
     }
+}
+
+static int has_parent_segment(const char *path, char path_sep)
+{
+    const char *p = path;
+    while (*p) {
+        const char *sep = strchr(p, path_sep);
+        size_t len = sep ? (size_t)(sep - p) : strlen(p);
+        if (len == 2 && p[0] == '.' && p[1] == '.') {
+            return 1;
+        }
+        p = sep ? sep + 1 : p + len;
+    }
+    return 0;
+}
+
+static int list_contains_entry(const char *list, const char *entry, char list_sep, int case_insensitive)
+{
+    size_t elen = strlen(entry);
+    const char *p = list;
+    while (*p) {
+        const char *sep = strchr(p, list_sep);
+        size_t len = sep ? (size_t)(sep - p) : strlen(p);
+        if (len == elen && (case_insensitive ? bh_strncasecmp(p, entry, len) == 0 : strncmp(p, entry, len) == 0)) {
+            return 1;
+        }
+        p = sep ? sep + 1 : p + len;
+    }
+    return 0;
+}
+
+static void append_relative_entry(
+    char *out,
+    size_t out_cap,
+    size_t *used,
+    const char *norm_game,
+    size_t glen,
+    const char *raw,
+    size_t raw_len,
+    char path_sep,
+    char list_sep,
+    int case_insensitive
+)
+{
+    if (!raw || raw_len == 0 || raw_len >= BH_MAX_PATH) {
+        return;
+    }
+    char cand[BH_MAX_PATH];
+    memcpy(cand, raw, raw_len);
+    cand[raw_len] = '\0';
+    bh_normalize_seps(cand, path_sep);
+    trim_trailing_dir_seps(cand);
+
+    const char *rel = NULL;
+    if (bh_is_absolute_path(cand)) {
+        if (glen == 0) {
+            return;
+        }
+        size_t clen = strlen(cand);
+        if (clen < glen) {
+            return;
+        }
+        int prefix_ok = case_insensitive ? (bh_strncasecmp(cand, norm_game, glen) == 0) : (strncmp(cand, norm_game, glen) == 0);
+        if (!prefix_ok) {
+            return;
+        }
+        if (clen == glen) {
+            rel = ".";
+        } else if (glen == 1 && norm_game[0] == path_sep) {
+            rel = cand + 1;
+        } else if (cand[glen] == path_sep) {
+            rel = cand + glen + 1;
+        } else {
+            return;
+        }
+    } else {
+        rel = cand;
+        while (rel[0] == '.' && rel[1] == path_sep) {
+            rel += 2;
+        }
+    }
+
+    while (*rel == path_sep) {
+        rel++;
+    }
+    if (!rel[0] || has_parent_segment(rel, path_sep)) {
+        return;
+    }
+    if (list_contains_entry(out, rel, list_sep, case_insensitive)) {
+        return;
+    }
+
+    size_t rlen = strlen(rel);
+    size_t need = (*used > 0 ? 1 : 0) + rlen;
+    if (*used + need < out_cap) {
+        if (*used > 0) {
+            out[(*used)++] = list_sep;
+        }
+        memcpy(out + *used, rel, rlen);
+        *used += rlen;
+        out[*used] = '\0';
+    }
+}
+
+static void append_relative_list(
+    char *out,
+    size_t out_cap,
+    size_t *used,
+    const char *norm_game,
+    size_t glen,
+    const char *list,
+    int is_null_sep,
+    char path_sep,
+    char list_sep,
+    int case_insensitive
+)
+{
+    if (!list || !list[0]) {
+        return;
+    }
+    if (is_null_sep) {
+        for (const char *p = list; *p; p += strlen(p) + 1) {
+            append_relative_entry(out, out_cap, used, norm_game, glen, p, strlen(p), path_sep, list_sep, case_insensitive);
+        }
+        return;
+    }
+    const char *p = list;
+    while (*p) {
+        const char *sep = strchr(p, list_sep);
+        size_t len = sep ? (size_t)(sep - p) : strlen(p);
+        append_relative_entry(out, out_cap, used, norm_game, glen, p, len, path_sep, list_sep, case_insensitive);
+        p = sep ? sep + 1 : p + len;
+    }
+}
+
+void bh_build_relative_search_paths(
+    const char *game_dir,
+    const char *override_dirs,
+    const char *orig_paths,
+    int orig_is_null_sep,
+    const char *fallback_dirs,
+    char path_sep,
+    char list_sep,
+    int case_insensitive,
+    char *out,
+    size_t out_cap
+)
+{
+    if (!out || out_cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+
+    char norm_game[BH_MAX_PATH] = "";
+    if (game_dir && game_dir[0]) {
+        snprintf(norm_game, sizeof(norm_game), "%s", game_dir);
+        bh_normalize_seps(norm_game, path_sep);
+        trim_trailing_dir_seps(norm_game);
+    }
+    size_t glen = strlen(norm_game);
+    size_t used = 0;
+
+    append_relative_list(out, out_cap, &used, norm_game, glen, override_dirs, 0, path_sep, list_sep, case_insensitive);
+    append_relative_list(out, out_cap, &used, norm_game, glen, orig_paths, orig_is_null_sep, path_sep, list_sep, case_insensitive);
+    append_relative_list(out, out_cap, &used, norm_game, glen, fallback_dirs, 0, path_sep, list_sep, case_insensitive);
 }
