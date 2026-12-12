@@ -5,8 +5,8 @@
 #include <stdio.h>
 
 #define BH_MAX_PATH 1024
-#define BH_MAX_PATH_LIST 2048
-#define BH_MAX_ASSEMBLY_PATH_RULES 64
+#define BH_MAX_PATH_LIST 1024
+#define BH_MAX_ASSEMBLY_PATH_RULES 32
 
 typedef struct bh_assembly_path_rule {
     char key[64];
@@ -25,6 +25,15 @@ typedef struct bh_config {
     bh_assembly_path_rule assembly_path_rules[BH_MAX_ASSEMBLY_PATH_RULES];
     int assembly_path_rule_count;
 } bh_config;
+
+typedef struct bh_effective_paths {
+    char mono_override[BH_MAX_PATH_LIST];
+    char mono_fallback[BH_MAX_PATH_LIST];
+    char coreclr_override[BH_MAX_PATH_LIST];
+    char coreclr_fallback[BH_MAX_PATH_LIST];
+    int override_from_assembly_paths;
+    int fallback_from_assembly_paths;
+} bh_effective_paths;
 
 typedef void (*bh_resolve_single_path_fn)(const char *raw, char *out, size_t out_cap);
 
@@ -52,6 +61,19 @@ void bh_resolve_path_list(
     bh_resolve_single_path_fn custom_resolver,
     char *out,
     size_t out_cap
+);
+
+void bh_resolve_effective_paths(
+    const bh_config *cfg,
+    const char *unity_version,
+    const char *game_dir,
+    const char *platform_dir,
+    const char *target_dir,
+    char path_sep,
+    char list_sep,
+    int case_insensitive,
+    bh_resolve_single_path_fn custom_resolver,
+    bh_effective_paths *out
 );
 
 int bh_strcasecmp(const char *a, const char *b);
