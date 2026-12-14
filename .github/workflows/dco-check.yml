@@ -1,0 +1,32 @@
+# Copy to .github/workflows/dco-check.yml in a public UCU repository. Fails a pull request with a commit that has no
+# Signed-off-by line matching the commit's author email (CONTRIBUTING.md). Merge commits are skipped.
+name: DCO
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check every commit is signed off
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            email=$(git log -1 --format=%ae "$c")
+            if ! git log -1 --format=%B "$c" | grep -iE '^Signed-off-by: .+ <.+>[[:space:]]*$' | grep -qiF "<$email>"; then
+              echo "::error::Commit $(git log -1 --format='%h %s' "$c") has no Signed-off-by line for <$email>. See CONTRIBUTING.md."
+              bad=1
+            fi
+          done
+          exit $bad
