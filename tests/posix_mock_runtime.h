@@ -1,6 +1,8 @@
 #ifndef BH_POSIX_MOCK_RUNTIME_H
 #define BH_POSIX_MOCK_RUNTIME_H
 
+#include <stddef.h>
+
 typedef struct bh_mock_state {
     int mono_start_calls;
     int coreclr_start_calls;
@@ -18,8 +20,11 @@ typedef struct bh_mock_state {
     char delegate_type[256];
     char delegate_method[256];
     char env_search_paths[1024];
+    char start_opened_text[64];
 } bh_mock_state;
 
 typedef const bh_mock_state *(*bh_mock_get_state_fn)(void);
+/* Opens a file from inside the mock runtime, as coreclr's own assembly opens do. */
+typedef int (*bh_mock_read_file_fn)(const char *path, char *buf, size_t cap, int use_open64);
 
 #endif

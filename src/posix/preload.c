@@ -41,7 +41,6 @@ static bh_config g_cfg;
 static int g_initialized;
 static int g_in_init;
 static int g_active;
-static int g_coreclr_redirect_active;
 static _Thread_local int g_in_open_hook;
 
 static char g_exe_path[BH_MAX_PATH];
@@ -593,9 +592,6 @@ static int bh_hooked_coreclr_initialize(
             start();
             bh_log("posix coreclr: entry point returned");
         }
-        /* Activate Managed DLL file-open redirection only after ModTek.Preloader completes startup. */
-        g_coreclr_redirect_active = 1;
-        bh_log("posix coreclr: read-only open redirection active");
     }
     return rc;
 }
@@ -641,12 +637,28 @@ static void *bh_dlsym_impl(void *handle, const char *symbol)
     return real_ptr;
 }
 
-static int bh_open_impl(const char *path, int oflag, int has_mode, mode_t mode, int is_64)
+/*
+ * Only coreclr's own opens are redirected, as the Windows IAT hooks on coreclr.dll do. ModTek's preloader must read the
+ * original Managed files, and the assemblies it loads during Start already bind to their Managed (TPA) paths.
+ */
+static int is_coreclr_caller(const void *caller)
+{
+    Dl_info runtime;
+    Dl_info from;
+    union {
+        bh_coreclr_initialize_fn fn;
+        void *ptr;
+    } init;
+    init.fn = g_real_coreclr_init;
+    return init.ptr && dladdr(init.ptr, &runtime) && dladdr(caller, &from) && runtime.dli_fbase == from.dli_fbase;
+}
+
+static int bh_open_impl(const char *path, int oflag, int has_mode, mode_t mode, int is_64, const void *caller)
 {
     const char *target = path;
     char redir[BH_MAX_PATH];
 
-    if (g_active && g_coreclr_redirect_active && !g_in_open_hook && path && ((oflag & O_ACCMODE) == O_RDONLY)) {
+    if (g_active && !g_in_open_hook && path && ((oflag & O_ACCMODE) == O_RDONLY) && is_coreclr_caller(caller)) {
         g_in_open_hook = 1;
         if (bh_coreclr_redirect_managed_path(
                 path,
@@ -692,7 +704,7 @@ static int bh_open(const char *path, int oflag, ...)
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    return bh_open_impl(path, oflag, has_mode, mode, 0);
+    return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
 }
 
 BH_DYLD_INTERPOSE(bh_dlsym, dlsym)
@@ -713,7 +725,7 @@ int open(const char *path, int oflag, ...)
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    return bh_open_impl(path, oflag, has_mode, mode, 0);
+    return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
 }
 
 int open64(const char *path, int oflag, ...)
@@ -726,7 +738,7 @@ int open64(const char *path, int oflag, ...)
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    return bh_open_impl(path, oflag, has_mode, mode, 1);
+    return bh_open_impl(path, oflag, has_mode, mode, 1, __builtin_return_address(0));
 }
 #endif
 

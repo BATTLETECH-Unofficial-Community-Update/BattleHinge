@@ -75,8 +75,9 @@ int main(int argc, char **argv)
     mono_jit_init_version_fn p_jit_init = (mono_jit_init_version_fn)dlsym(rt, "mono_jit_init_version");
     coreclr_init_fn p_coreclr_init = (coreclr_init_fn)dlsym(rt, "coreclr_initialize");
     bh_mock_get_state_fn p_get_state = (bh_mock_get_state_fn)dlsym(rt, "mock_get_state");
+    bh_mock_read_file_fn p_read_file = (bh_mock_read_file_fn)dlsym(rt, "mock_read_file");
 
-    if (!p_set_path || !p_jit_init || !p_coreclr_init || !p_get_state) {
+    if (!p_set_path || !p_jit_init || !p_coreclr_init || !p_get_state || !p_read_file) {
         fprintf(stderr, "missing expected symbols from mock runtime\n");
         dlclose(rt);
         return 2;
@@ -182,17 +183,23 @@ int main(int argc, char **argv)
         failures += expect_true(strcmp(st->delegate_type, "Doorstop.Entrypoint") == 0, "delegate_type mismatch");
         failures += expect_true(strcmp(st->delegate_method, "Start") == 0, "delegate_method mismatch");
 
+        failures += expect_streq(st->start_opened_text, "SHIMMED", "runtime open during Doorstop.Entrypoint.Start was not redirected");
+
+        char host_buf[64] = "";
+        failures += expect_true(read_file_text(managed_asm, host_buf, sizeof(host_buf), 0) == 0, "host open failed");
+        failures += expect_true(strcmp(host_buf, "ORIG") == 0, "open from outside the runtime was redirected");
+
         char post_buf[64] = "";
-        failures += expect_true(read_file_text(managed_asm, post_buf, sizeof(post_buf), 0) == 0, "post-init open failed");
+        failures += expect_true(p_read_file(managed_asm, post_buf, sizeof(post_buf), 0) == 0, "post-init open failed");
         failures += expect_true(strcmp(post_buf, "SHIMMED") == 0, "post-init open was not redirected to AssembliesShimmed");
 
         char bcl_buf[64] = "";
-        failures += expect_true(read_file_text(managed_bcl, bcl_buf, sizeof(bcl_buf), 0) == 0, "bcl open failed");
+        failures += expect_true(p_read_file(managed_bcl, bcl_buf, sizeof(bcl_buf), 0) == 0, "bcl open failed");
         failures += expect_true(strcmp(bcl_buf, "BCL_ORIG") == 0, "BCL DLL should never be redirected");
 
 #if defined(__linux__)
         char post64_buf[64] = "";
-        failures += expect_true(read_file_text(managed_asm, post64_buf, sizeof(post64_buf), 1) == 0, "post-init open64 failed");
+        failures += expect_true(p_read_file(managed_asm, post64_buf, sizeof(post64_buf), 1) == 0, "post-init open64 failed");
         failures += expect_true(strcmp(post64_buf, "SHIMMED") == 0, "post-init open64 was not redirected");
 #endif
     } else if (strcmp(mode, "disabled") == 0) {
