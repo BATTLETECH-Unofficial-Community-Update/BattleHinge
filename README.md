@@ -33,16 +33,18 @@ A minimal, clean-room LGPL-2.1 native bootstrapper built specifically for **HBS 
   ```
   Runs the shared C unit suite (`tests/test_core.c`) and the POSIX `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` mock-runtime preload smoke test (`tests/posix_smoke.sh`).
 
-## Releases (GitHub Actions Only)
-
-Official binaries and release archives are **never built locally or committed to Git** — all release artifacts are built, verified, attested (`actions/attest-build-provenance`), and published solely by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) when a `v*` tag is pushed (or dry-run packaged via `workflow_dispatch`):
+## Releases
 
 - `battlehinge_all_<version>.zip` (`win-x64/winhttp.dll`, `linux-x64/libbattlehinge.so`, `macos-universal/libbattlehinge.dylib`, `run.sh`, `battlehinge_config.ini.example`, `LICENSE`, `README.md`, `SHA256SUMS.txt`)
 - `SHA256SUMS.txt`
 
 ## Credits
 
-BattleHinge's design and functionality are based on [Unity Doorstop](https://github.com/NeighTools/UnityDoorstop).
+BattleHinge's design and functionality are based on [Unity Doorstop](https://github.com/NeighTools/UnityDoorstop). Credit to [CptMoore](https://github.com/CptMoore) and the [BATTLETECH: Unofficial Community Update](https://btucu.org) team for development and maintenance of BattleHinge.
+
+## AI Disclosure
+
+BattleHinge was developed with the assistance of AI harnesses, including Antigravity, Claude, and Codex.
 
 ## License
 
