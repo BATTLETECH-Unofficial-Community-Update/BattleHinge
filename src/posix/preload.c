@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -41,12 +42,12 @@ static bh_config g_cfg;
 static int g_initialized;
 static int g_in_init;
 static int g_active;
-static int g_coreclr_redirect_active;
 static _Thread_local int g_in_open_hook;
 
 static char g_exe_path[BH_MAX_PATH];
 static char g_game_dir[BH_MAX_PATH];
 static char g_managed_dir[BH_MAX_PATH];
+static size_t g_managed_dir_len;
 static char g_target_path[BH_MAX_PATH];
 static char g_target_dir[BH_MAX_PATH];
 static char g_platform_dir[BH_MAX_PATH];
@@ -57,6 +58,7 @@ static int g_search_paths_published;
 
 static bh_mono_api g_mono_api;
 static bh_coreclr_initialize_fn g_real_coreclr_init;
+static void *g_coreclr_fbase;
 static bh_coreclr_create_delegate_fn g_real_coreclr_create_delegate;
 
 #if defined(__linux__)
@@ -363,6 +365,7 @@ static void bh_posix_init(void)
     if (!g_managed_dir[0]) {
         bh_join_path(g_managed_dir, sizeof(g_managed_dir), g_game_dir, "Managed/", '/');
     }
+    g_managed_dir_len = strlen(g_managed_dir);
 
     g_active = 1;
     bh_log("posix active: game=%s target=%s platform=%s managed=%s", g_game_dir, g_target_path, g_platform_dir, g_managed_dir);
@@ -593,9 +596,6 @@ static int bh_hooked_coreclr_initialize(
             start();
             bh_log("posix coreclr: entry point returned");
         }
-        /* Activate Managed DLL file-open redirection only after ModTek.Preloader completes startup. */
-        g_coreclr_redirect_active = 1;
-        bh_log("posix coreclr: read-only open redirection active");
     }
     return rc;
 }
@@ -641,12 +641,51 @@ static void *bh_dlsym_impl(void *handle, const char *symbol)
     return real_ptr;
 }
 
-static int bh_open_impl(const char *path, int oflag, int has_mode, mode_t mode, int is_64)
+/*
+ * Only coreclr's own opens under Managed/ are redirected, as the Windows IAT hooks on coreclr.dll do.
+ * ModTek's preloader must read the original Managed files, and the assemblies it loads during Start
+ * already bind to their Managed (TPA) paths. Checking the Managed/ prefix first avoids dladdr() on
+ * every non-Managed open in the game.
+ */
+static int is_managed_path(const char *path)
+{
+    if (!g_managed_dir_len) {
+        return 0;
+    }
+#if BH_CASE_INSENSITIVE_PATHS
+    return strncasecmp(path, g_managed_dir, g_managed_dir_len) == 0;
+#else
+    return strncmp(path, g_managed_dir, g_managed_dir_len) == 0;
+#endif
+}
+
+static int is_coreclr_caller(const void *caller)
+{
+    void *fbase = g_coreclr_fbase;
+    if (!fbase) {
+        union {
+            bh_coreclr_initialize_fn fn;
+            void *ptr;
+        } init;
+        init.fn = g_real_coreclr_init;
+        Dl_info runtime;
+        if (!init.ptr || !dladdr(init.ptr, &runtime) || !runtime.dli_fbase) {
+            return 0;
+        }
+        fbase = runtime.dli_fbase;
+        g_coreclr_fbase = fbase;
+    }
+    Dl_info from;
+    return dladdr(caller, &from) && fbase == from.dli_fbase;
+}
+
+static int bh_open_impl(const char *path, int oflag, int has_mode, mode_t mode, int is_64, const void *caller)
 {
     const char *target = path;
     char redir[BH_MAX_PATH];
 
-    if (g_active && g_coreclr_redirect_active && !g_in_open_hook && path && ((oflag & O_ACCMODE) == O_RDONLY)) {
+    if (g_active && !g_in_open_hook && path && ((oflag & O_ACCMODE) == O_RDONLY)
+        && is_managed_path(path) && is_coreclr_caller(caller)) {
         g_in_open_hook = 1;
         if (bh_coreclr_redirect_managed_path(
                 path,
@@ -692,7 +731,7 @@ static int bh_open(const char *path, int oflag, ...)
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    return bh_open_impl(path, oflag, has_mode, mode, 0);
+    return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
 }
 
 BH_DYLD_INTERPOSE(bh_dlsym, dlsym)
@@ -713,7 +752,7 @@ int open(const char *path, int oflag, ...)
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    return bh_open_impl(path, oflag, has_mode, mode, 0);
+    return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
 }
 
 int open64(const char *path, int oflag, ...)
@@ -726,7 +765,7 @@ int open64(const char *path, int oflag, ...)
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    return bh_open_impl(path, oflag, has_mode, mode, 1);
+    return bh_open_impl(path, oflag, has_mode, mode, 1, __builtin_return_address(0));
 }
 #endif
 

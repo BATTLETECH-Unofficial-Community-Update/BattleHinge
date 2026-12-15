@@ -43,7 +43,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - name: Build universal2 libbattlehinge.dylib and run unit + preload smoke tests

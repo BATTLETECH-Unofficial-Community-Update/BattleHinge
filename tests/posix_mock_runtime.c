@@ -1,8 +1,14 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "posix_mock_runtime.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static bh_mock_state g_state;
 static int g_dummy_domain;
@@ -19,9 +25,34 @@ static void capture_env_search_paths(void)
     snprintf(g_state.env_search_paths, sizeof(g_state.env_search_paths), "%s", v ? v : "");
 }
 
+int mock_read_file(const char *path, char *buf, size_t cap, int use_open64)
+{
+#if defined(__linux__)
+    int fd = use_open64 ? open64(path, O_RDONLY) : open(path, O_RDONLY);
+#else
+    (void)use_open64;
+    int fd = open(path, O_RDONLY);
+#endif
+    if (fd < 0) {
+        return -1;
+    }
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n < 0) {
+        return -1;
+    }
+    buf[n] = '\0';
+    return 0;
+}
+
 static void mock_coreclr_start(void)
 {
     capture_env_search_paths();
+    /* ModTek's preloader loads the shimmed Assembly-CSharp here; coreclr binds it to its TPA path. */
+    const char *asm_path = strrchr(g_state.tpa, ':');
+    if (asm_path) {
+        mock_read_file(asm_path + 1, g_state.start_opened_text, sizeof(g_state.start_opened_text), 1);
+    }
     g_state.coreclr_start_calls++;
 }
 
