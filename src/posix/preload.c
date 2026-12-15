@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -46,6 +47,7 @@ static _Thread_local int g_in_open_hook;
 static char g_exe_path[BH_MAX_PATH];
 static char g_game_dir[BH_MAX_PATH];
 static char g_managed_dir[BH_MAX_PATH];
+static size_t g_managed_dir_len;
 static char g_target_path[BH_MAX_PATH];
 static char g_target_dir[BH_MAX_PATH];
 static char g_platform_dir[BH_MAX_PATH];
@@ -56,6 +58,7 @@ static int g_search_paths_published;
 
 static bh_mono_api g_mono_api;
 static bh_coreclr_initialize_fn g_real_coreclr_init;
+static void *g_coreclr_fbase;
 static bh_coreclr_create_delegate_fn g_real_coreclr_create_delegate;
 
 #if defined(__linux__)
@@ -362,6 +365,7 @@ static void bh_posix_init(void)
     if (!g_managed_dir[0]) {
         bh_join_path(g_managed_dir, sizeof(g_managed_dir), g_game_dir, "Managed/", '/');
     }
+    g_managed_dir_len = strlen(g_managed_dir);
 
     g_active = 1;
     bh_log("posix active: game=%s target=%s platform=%s managed=%s", g_game_dir, g_target_path, g_platform_dir, g_managed_dir);
@@ -638,19 +642,41 @@ static void *bh_dlsym_impl(void *handle, const char *symbol)
 }
 
 /*
- * Only coreclr's own opens are redirected, as the Windows IAT hooks on coreclr.dll do. ModTek's preloader must read the
- * original Managed files, and the assemblies it loads during Start already bind to their Managed (TPA) paths.
+ * Only coreclr's own opens under Managed/ are redirected, as the Windows IAT hooks on coreclr.dll do.
+ * ModTek's preloader must read the original Managed files, and the assemblies it loads during Start
+ * already bind to their Managed (TPA) paths. Checking the Managed/ prefix first avoids dladdr() on
+ * every non-Managed open in the game.
  */
+static int is_managed_path(const char *path)
+{
+    if (!g_managed_dir_len) {
+        return 0;
+    }
+#if BH_CASE_INSENSITIVE_PATHS
+    return strncasecmp(path, g_managed_dir, g_managed_dir_len) == 0;
+#else
+    return strncmp(path, g_managed_dir, g_managed_dir_len) == 0;
+#endif
+}
+
 static int is_coreclr_caller(const void *caller)
 {
-    Dl_info runtime;
+    void *fbase = g_coreclr_fbase;
+    if (!fbase) {
+        union {
+            bh_coreclr_initialize_fn fn;
+            void *ptr;
+        } init;
+        init.fn = g_real_coreclr_init;
+        Dl_info runtime;
+        if (!init.ptr || !dladdr(init.ptr, &runtime) || !runtime.dli_fbase) {
+            return 0;
+        }
+        fbase = runtime.dli_fbase;
+        g_coreclr_fbase = fbase;
+    }
     Dl_info from;
-    union {
-        bh_coreclr_initialize_fn fn;
-        void *ptr;
-    } init;
-    init.fn = g_real_coreclr_init;
-    return init.ptr && dladdr(init.ptr, &runtime) && dladdr(caller, &from) && runtime.dli_fbase == from.dli_fbase;
+    return dladdr(caller, &from) && fbase == from.dli_fbase;
 }
 
 static int bh_open_impl(const char *path, int oflag, int has_mode, mode_t mode, int is_64, const void *caller)
@@ -658,7 +684,8 @@ static int bh_open_impl(const char *path, int oflag, int has_mode, mode_t mode, 
     const char *target = path;
     char redir[BH_MAX_PATH];
 
-    if (g_active && !g_in_open_hook && path && ((oflag & O_ACCMODE) == O_RDONLY) && is_coreclr_caller(caller)) {
+    if (g_active && !g_in_open_hook && path && ((oflag & O_ACCMODE) == O_RDONLY)
+        && is_managed_path(path) && is_coreclr_caller(caller)) {
         g_in_open_hook = 1;
         if (bh_coreclr_redirect_managed_path(
                 path,
