@@ -35,7 +35,7 @@ jobs:
           path: build/posix/libbattlehinge.so
 
   macos:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - name: Build universal2 libbattlehinge.dylib and run tests
