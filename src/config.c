@@ -456,14 +456,18 @@ static const bh_assembly_path_rule *find_assembly_path_rule(
     const char *mode
 )
 {
-    if (!cfg || !prefix || prefix_len == 0 || !mode || !mode[0]) {
+    if (!cfg || (!prefix && prefix_len != 0) || !mode || !mode[0]) {
         return NULL;
     }
     char full_key[96];
-    if (prefix_len + 1 + strlen(mode) >= sizeof(full_key)) {
+    if (prefix_len + (prefix_len ? 1 : 0) + strlen(mode) >= sizeof(full_key)) {
         return NULL;
     }
-    snprintf(full_key, sizeof(full_key), "%.*s.%s", (int)prefix_len, prefix, mode);
+    if (prefix_len) {
+        snprintf(full_key, sizeof(full_key), "%.*s.%s", (int)prefix_len, prefix, mode);
+    } else {
+        snprintf(full_key, sizeof(full_key), "%s", mode);
+    }
     for (int i = 0; i < cfg->assembly_path_rule_count; i++) {
         if (bh_strcasecmp(cfg->assembly_path_rules[i].key, full_key) == 0) {
             return &cfg->assembly_path_rules[i];
@@ -484,24 +488,29 @@ int bh_config_resolve_assembly_paths(
         return 0;
     }
     out[0] = '\0';
-    if (!cfg || !unity_version || !unity_version[0] || !mode || !mode[0]) {
+    if (!cfg || !mode || !mode[0]) {
         return 0;
     }
 
-    const char *dot1 = strchr(unity_version, '.');
-    const char *dot2 = dot1 ? strchr(dot1 + 1, '.') : NULL;
-    size_t full_len = strlen(unity_version);
-    size_t major_len = dot1 ? (size_t)(dot1 - unity_version) : full_len;
-
     const bh_assembly_path_rule *rule = NULL;
-    if (dot2) {
-        rule = find_assembly_path_rule(cfg, unity_version, full_len, mode);
+    if (unity_version && unity_version[0]) {
+        const char *dot1 = strchr(unity_version, '.');
+        const char *dot2 = dot1 ? strchr(dot1 + 1, '.') : NULL;
+        size_t full_len = strlen(unity_version);
+        size_t major_len = dot1 ? (size_t)(dot1 - unity_version) : full_len;
+
+        if (dot2) {
+            rule = find_assembly_path_rule(cfg, unity_version, full_len, mode);
+            if (!rule) {
+                rule = find_assembly_path_rule(cfg, unity_version, (size_t)(dot2 - unity_version), mode);
+            }
+        }
         if (!rule) {
-            rule = find_assembly_path_rule(cfg, unity_version, (size_t)(dot2 - unity_version), mode);
+            rule = find_assembly_path_rule(cfg, unity_version, major_len, mode);
         }
     }
     if (!rule) {
-        rule = find_assembly_path_rule(cfg, unity_version, major_len, mode);
+        rule = find_assembly_path_rule(cfg, NULL, 0, mode);
     }
     if (!rule) {
         return 0;

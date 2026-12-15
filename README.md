@@ -4,9 +4,9 @@ A minimal, clean-room LGPL-2.1 native bootstrapper built specifically for **HBS 
 
 ## What It Supports
 
-- **Configuration (`doorstop_config.ini`):**
+- **Configuration (`battlehinge_config.ini`):**
   - `[General]` `enabled`, `target_assembly` (defaults to `Mods/ModTek/lib/ModTek.Preloader.dll`)
-  - `[AssemblyPaths]` per-Unity-version `<version>.override` and `<version>.fallback` comma-separated path lists (detects `\d{4,}\.\d{1,}\.\d+[a-z]\d+` from the Unity player binary or executable, preferring `<version>_<12-hex>` over bare strings, and resolves `major.minor.patch` > `major.minor` > `major` independently per mode; an empty value disables paths for that mode, while an absent key falls back to a less-specific key or the legacy `[UnityMono]`/`[CoreCLR]` settings)
+  - `[AssemblyPaths]` comma-separated `override` and `fallback` path lists, optionally prefixed with a Unity version. BattleHinge detects version strings such as `2018.4.2f1`, preferring versions followed by a build hash. For each mode, the most specific matching rule wins: full version > major.minor > major > unversioned. Unversioned rules also apply when no Unity version is detected. An empty value disables paths for that mode; an absent rule falls back to legacy `[UnityMono]`/`[CoreCLR]` settings.
   - `[UnityMono]` `debug_enabled`, `debug_address`, `debug_suspend` (plus legacy `dll_search_path_override`, `dll_search_path_fallback`)
   - `[CoreCLR]` legacy `platform_lib_dir` (defaults to `coreclr10`, falling back to `net10` if present)
 - **ModTek handoff (`BH_ASSEMBLY_SEARCH_PATHS`):**
@@ -37,8 +37,7 @@ A minimal, clean-room LGPL-2.1 native bootstrapper built specifically for **HBS 
 
 Official binaries and release archives are **never built locally or committed to Git** — all release artifacts are built, verified, attested (`actions/attest-build-provenance`), and published solely by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) when a `v*` tag is pushed (or dry-run packaged via `workflow_dispatch`):
 
-- `battlehinge_all_<version>.zip` (`win-x64/winhttp.dll`, `linux-x64/libbattlehinge.so`, `macos-universal/libbattlehinge.dylib`, `run.sh`, `doorstop_config.ini.example`, `LICENSE`, `README.md`, `SHA256SUMS.txt`)
-- Per-platform zips (`battlehinge_win_x64_<version>.zip`, `battlehinge_linux_x64_<version>.zip`, `battlehinge_macos_universal_<version>.zip`)
+- `battlehinge_all_<version>.zip` (`win-x64/winhttp.dll`, `linux-x64/libbattlehinge.so`, `macos-universal/libbattlehinge.dylib`, `run.sh`, `battlehinge_config.ini.example`, `LICENSE`, `README.md`, `SHA256SUMS.txt`)
 - `SHA256SUMS.txt`
 
 ## Credits

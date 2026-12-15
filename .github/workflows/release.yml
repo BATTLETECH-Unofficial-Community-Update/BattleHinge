@@ -93,53 +93,20 @@ jobs:
           fi
 
           rm -rf stage dist
-          mkdir -p stage/all/win-x64 stage/all/linux-x64 stage/all/macos-universal \
-                   stage/win-x64 stage/linux-x64 stage/macos-universal dist
-
-          cp artifacts/win-x64/winhttp.dll stage/all/win-x64/winhttp.dll
-          cp artifacts/linux-x64/libbattlehinge.so stage/all/linux-x64/libbattlehinge.so
-          cp artifacts/macos-universal/libbattlehinge.dylib stage/all/macos-universal/libbattlehinge.dylib
-          cp scripts/run.sh stage/all/run.sh
-          chmod +x stage/all/run.sh
-          cp doorstop_config.ini.example stage/all/doorstop_config.ini.example
-          cp LICENSE stage/all/LICENSE
-          cp README.md stage/all/README.md
+          mkdir -p dist
+          cp -R artifacts stage
+          cp battlehinge_config.ini.example LICENSE README.md scripts/run.sh stage/
+          chmod +x stage/run.sh
           (
-            cd stage/all
-            sha256sum \
-              win-x64/winhttp.dll \
-              linux-x64/libbattlehinge.so \
-              macos-universal/libbattlehinge.dylib \
-              run.sh \
-              doorstop_config.ini.example \
-              LICENSE \
-              README.md > SHA256SUMS.txt
+            cd stage
+            find . -type f ! -path ./SHA256SUMS.txt -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
           )
 
-          cp artifacts/win-x64/winhttp.dll stage/win-x64/winhttp.dll
-          cp doorstop_config.ini.example stage/win-x64/doorstop_config.ini.example
-          cp LICENSE stage/win-x64/LICENSE
-          cp README.md stage/win-x64/README.md
-
-          cp artifacts/linux-x64/libbattlehinge.so stage/linux-x64/libbattlehinge.so
-          cp scripts/run.sh stage/linux-x64/run.sh
-          chmod +x stage/linux-x64/run.sh
-          cp doorstop_config.ini.example stage/linux-x64/doorstop_config.ini.example
-          cp LICENSE stage/linux-x64/LICENSE
-          cp README.md stage/linux-x64/README.md
-
-          cp artifacts/macos-universal/libbattlehinge.dylib stage/macos-universal/libbattlehinge.dylib
-          cp scripts/run.sh stage/macos-universal/run.sh
-          chmod +x stage/macos-universal/run.sh
-          cp doorstop_config.ini.example stage/macos-universal/doorstop_config.ini.example
-          cp LICENSE stage/macos-universal/LICENSE
-          cp README.md stage/macos-universal/README.md
-
           DIST_DIR="${PWD}/dist"
-          (cd stage/all && zip -r "${DIST_DIR}/battlehinge_all_${VER}.zip" .)
-          (cd stage/win-x64 && zip -r "${DIST_DIR}/battlehinge_win_x64_${VER}.zip" .)
-          (cd stage/linux-x64 && zip -r "${DIST_DIR}/battlehinge_linux_x64_${VER}.zip" .)
-          (cd stage/macos-universal && zip -r "${DIST_DIR}/battlehinge_macos_universal_${VER}.zip" .)
+          (cd stage && zip -r "${DIST_DIR}/battlehinge_all_${VER}.zip" .)
+          # (cd stage && zip -r "${DIST_DIR}/battlehinge_win_x64_${VER}.zip" . -x './linux-x64/*' './macos-universal/*' './SHA256SUMS.txt')
+          # (cd stage && zip -r "${DIST_DIR}/battlehinge_linux_x64_${VER}.zip" . -x './win-x64/*' './macos-universal/*' './SHA256SUMS.txt')
+          # (cd stage && zip -r "${DIST_DIR}/battlehinge_macos_universal_${VER}.zip" . -x './win-x64/*' './linux-x64/*' './SHA256SUMS.txt')
 
           (
             cd dist

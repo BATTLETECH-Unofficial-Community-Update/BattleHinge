@@ -50,7 +50,7 @@ $probeDir = Join-Path $repoRoot 'build\win-probe'
 if (Test-Path $probeDir) { Remove-Item -Recurse -Force $probeDir }
 New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
 Copy-Item -Force $winhttp (Join-Path $probeDir 'winhttp.dll')
-[IO.File]::WriteAllText((Join-Path $probeDir 'doorstop_config.ini'), "[General]`r`nenabled=false`r`n", (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText((Join-Path $probeDir 'battlehinge_config.ini'), "[General]`r`nenabled=false`r`n", (New-Object Text.UTF8Encoding $false))
 
 $probeExe = Join-Path $probeDir 'win_proxy_probe.exe'
 $cmdProbe = "call `"$vcvars`" >nul && cd /d `"$probeDir`" && cl /nologo /O2 /W3 /WX /MT `"$PSScriptRoot\win_proxy_probe.c`" /link winhttp.lib /OUT:`"$probeExe`""

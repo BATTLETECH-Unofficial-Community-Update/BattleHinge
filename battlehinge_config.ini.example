@@ -1,0 +1,25 @@
+[General]
+enabled=true
+target_assembly=Mods\ModTek\lib\ModTek.Preloader.dll
+
+[AssemblyPaths]
+# Each mode is a comma-separated list of paths relative to the game directory.
+# Search override paths left to right, then Unity's original paths, then fallback paths.
+# Keys may be unversioned or prefixed with a Unity major, major.minor, or full version:
+#   override = Mods/ModTek/lib
+#   2018.override = Mods/ModTek/lib/u2018, Mods/ModTek/lib
+#   2018.4.override = Mods/ModTek/lib/u2018.4, Mods/ModTek/lib
+#   2018.4.2f1.override = Mods/ModTek/lib/u2018.4.2f1, Mods/ModTek/lib
+# For each mode, the most specific matching key replaces less-specific values; lists are not merged.
+# Include every required directory, such as shared lib and any runtime-specific dependencies, in each list.
+# An unversioned key also applies if the Unity version cannot be detected.
+# An empty value disables paths for that mode; an absent key falls back to a less-specific key,
+# then to legacy [UnityMono]/[CoreCLR] settings if no [AssemblyPaths] rule matches.
+# Override and fallback are selected independently; the same version prefixes work for either.
+override = Mods/ModTek/lib
+2018.fallback = Mods/ModTek/lib/u2018/facades
+
+[UnityMono]
+debug_enabled=false
+debug_address=127.0.0.1:55555
+debug_suspend=false

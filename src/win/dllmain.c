@@ -490,7 +490,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
     load_proxy();
 
     char ini_u8[BH_MAX_PATH];
-    bh_join_path(ini_u8, sizeof(ini_u8), g_game_dir, "doorstop_config.ini", '\\');
+    bh_join_path(ini_u8, sizeof(ini_u8), g_game_dir, BH_CONFIG_FILENAME, '\\');
     bh_config_load(ini_u8, &g_cfg);
 
     bh_join_path(g_managed_dir, sizeof(g_managed_dir), g_game_dir, "Managed\\", '\\');
@@ -505,7 +505,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
     g_managed_dir_wlen = wcslen(g_managed_dir_w);
 
     if (!g_cfg.enabled) {
-        bh_log("mods off: doorstop_config.ini enabled=false");
+        bh_log("mods off: %s enabled=false", BH_CONFIG_FILENAME);
         return TRUE;
     }
 

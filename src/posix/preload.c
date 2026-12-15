@@ -308,11 +308,11 @@ static void bh_posix_init(void)
     bh_log_init(log_path);
 
     char ini_path[BH_MAX_PATH];
-    bh_join_path(ini_path, sizeof(ini_path), g_game_dir, "doorstop_config.ini", '/');
+    bh_join_path(ini_path, sizeof(ini_path), g_game_dir, BH_CONFIG_FILENAME, '/');
     bh_config_load(ini_path, &g_cfg);
 
     if (!g_cfg.enabled) {
-        bh_log("mods off: doorstop_config.ini enabled=false");
+        bh_log("mods off: %s enabled=false", BH_CONFIG_FILENAME);
         g_in_init = 0;
         return;
     }

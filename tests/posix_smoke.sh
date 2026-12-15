@@ -53,7 +53,9 @@ printf 'BCL_ORIG' > "${TMP_GAME}/Managed/System.Runtime.dll"
 printf 'SHIMMED' > "${TMP_GAME}/Mods/.modtek/AssembliesShimmed/Assembly-CSharp.dll"
 printf 'BCL_SHIMMED' > "${TMP_GAME}/Mods/.modtek/AssembliesShimmed/System.Runtime.dll"
 
-cat > "${TMP_GAME}/doorstop_config.ini" << 'EOF'
+# The old filename must not override the new configuration.
+printf '[General]\nenabled=false\n' > "${TMP_GAME}/doorstop_config.ini"
+cat > "${TMP_GAME}/battlehinge_config.ini" << 'EOF'
 [General]
 enabled=true
 target_assembly=Mods\ModTek\lib\ModTek.Preloader.dll
@@ -106,7 +108,7 @@ grep -q "posix dlsym: wrapped coreclr_initialize" "${TMP_GAME}/battlehinge.log"
 grep -q "coreclr TPA:" "${TMP_GAME}/battlehinge.log"
 grep -q "AssembliesShimmed/Assembly-CSharp.dll" "${TMP_GAME}/battlehinge.log"
 
-cat > "${TMP_GAME}/doorstop_config.ini" << 'EOF'
+cat > "${TMP_GAME}/battlehinge_config.ini" << 'EOF'
 [General]
 enabled=false
 EOF
