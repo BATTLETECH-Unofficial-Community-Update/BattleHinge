@@ -236,6 +236,86 @@ int main(void)
         bh_config_resolve_assembly_paths(&cfg, "9999.0.0f1", "override", ap_val, sizeof(ap_val)) == 0
     );
 
+    /* Unversioned defaults and per-mode precedence. */
+    f = fopen(tmp_ini, "wb");
+    if (f) {
+        fprintf(f, "[AssemblyPaths]\nOVERRIDE=old\noverride=Mods/ModTek/lib\n");
+        fprintf(f, "2018.fallback=Mods/ModTek/lib/u2018/facade/\n");
+        fprintf(f, "2019.override=version-specific\n7000.override=\n");
+        fprintf(f, "[UnityMono]\ndll_search_path_override=legacy\ndll_search_path_fallback=legacy-fallback\n");
+        fclose(f);
+    }
+    bh_config defaults_cfg;
+    check("assembly-paths-default-config-load", bh_config_load(tmp_ini, &defaults_cfg) == 1);
+    check("assembly-paths-default-case-and-duplicate", defaults_cfg.assembly_path_rule_count == 4);
+    check(
+        "assembly-paths-default-override",
+        bh_config_resolve_assembly_paths(&defaults_cfg, "2018.4.2f1", "override", ap_val, sizeof(ap_val)) == 1
+        && strcmp(ap_val, "Mods/ModTek/lib") == 0
+    );
+    check(
+        "assembly-paths-versioned-fallback-with-default-override",
+        bh_config_resolve_assembly_paths(&defaults_cfg, "2018.4.2f1", "fallback", ap_val, sizeof(ap_val)) == 1
+        && strcmp(ap_val, "Mods/ModTek/lib/u2018/facade/") == 0
+    );
+    check(
+        "assembly-paths-default-unknown-version",
+        bh_config_resolve_assembly_paths(&defaults_cfg, "9999.0.0f1", "override", ap_val, sizeof(ap_val)) == 1
+        && strcmp(ap_val, "Mods/ModTek/lib") == 0
+    );
+    check(
+        "assembly-paths-default-null-version",
+        bh_config_resolve_assembly_paths(&defaults_cfg, NULL, "override", ap_val, sizeof(ap_val)) == 1
+        && strcmp(ap_val, "Mods/ModTek/lib") == 0
+    );
+    check(
+        "assembly-paths-default-empty-version",
+        bh_config_resolve_assembly_paths(&defaults_cfg, "", "override", ap_val, sizeof(ap_val)) == 1
+        && strcmp(ap_val, "Mods/ModTek/lib") == 0
+    );
+    check(
+        "assembly-paths-versioned-override-wins",
+        bh_config_resolve_assembly_paths(&defaults_cfg, "2019.4.0f1", "override", ap_val, sizeof(ap_val)) == 1
+        && strcmp(ap_val, "version-specific") == 0
+    );
+    check(
+        "assembly-paths-versioned-empty-disables-default",
+        bh_config_resolve_assembly_paths(&defaults_cfg, "7000.0.0a1", "override", ap_val, sizeof(ap_val)) == 1
+        && ap_val[0] == '\0'
+    );
+    check(
+        "assembly-paths-no-default-for-other-mode",
+        bh_config_resolve_assembly_paths(&defaults_cfg, "6000.0.0f1", "fallback", ap_val, sizeof(ap_val)) == 0
+    );
+
+    bh_effective_paths effective;
+    bh_resolve_effective_paths(&defaults_cfg, "2018.4.2f1", "/game", "/platform", "/target", '/', ':', 0, NULL, &effective);
+    check(
+        "assembly-paths-default-effective-mono-coreclr",
+        effective.override_from_assembly_paths && effective.fallback_from_assembly_paths
+        && strcmp(effective.mono_override, "/game/Mods/ModTek/lib") == 0
+        && strcmp(effective.coreclr_override, effective.mono_override) == 0
+        && strcmp(effective.mono_fallback, "/game/Mods/ModTek/lib/u2018/facade") == 0
+        && strcmp(effective.coreclr_fallback, effective.mono_fallback) == 0
+    );
+    bh_resolve_effective_paths(&defaults_cfg, "6000.0.0f1", "/game", "/platform", "/target", '/', ':', 0, NULL, &effective);
+    check(
+        "assembly-paths-absent-default-retains-legacy",
+        !effective.fallback_from_assembly_paths && strcmp(effective.mono_fallback, "/game/legacy-fallback") == 0
+    );
+
+    f = fopen(tmp_ini, "wb");
+    if (f) {
+        fprintf(f, "[AssemblyPaths]\nfallback=\n[UnityMono]\ndll_search_path_fallback=legacy-fallback\n");
+        fclose(f);
+    }
+    check("assembly-paths-empty-default-config-load", bh_config_load(tmp_ini, &defaults_cfg) == 1);
+    bh_resolve_effective_paths(&defaults_cfg, NULL, "/game", "/platform", "/target", '/', ':', 0, NULL, &effective);
+    check(
+        "assembly-paths-empty-default-disables-legacy",
+        effective.fallback_from_assembly_paths && effective.mono_fallback[0] == '\0' && effective.coreclr_fallback[0] == '\0'
+    );
+
     /* 1c. Unity version detection & path list resolution */
     char det_ver[64];
     const unsigned char buf_bare[] = "header\0" "2018.4.2f1" "\0footer";

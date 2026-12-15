@@ -7,6 +7,7 @@
 #define BH_MAX_PATH 1024
 #define BH_MAX_PATH_LIST 1024
 #define BH_MAX_ASSEMBLY_PATH_RULES 32
+#define BH_CONFIG_FILENAME "battlehinge_config.ini"
 
 typedef struct bh_assembly_path_rule {
     char key[64];
