@@ -33,6 +33,11 @@ A minimal, clean-room LGPL-2.1 native bootstrapper built specifically for **HBS 
   ```
   Runs the shared C unit suite (`tests/test_core.c`) and the POSIX `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` mock-runtime preload smoke test (`tests/posix_smoke.sh`).
 
+  ```sh
+  bash tests/realruntime/run.sh
+  ```
+  Needs the .NET 10 SDK. Preloads the built loader into a host that starts a real runtime and checks that the rewritten `Assembly-CSharp.dll` is the one loaded.
+
 ## Releases
 
 - `battlehinge_all_<version>.zip` (`win-x64/winhttp.dll`, `linux-x64/libbattlehinge.so`, `macos-universal/libbattlehinge.dylib`, `run.sh`, `battlehinge_config.ini.example`, `LICENSE`, `README.md`, `SHA256SUMS.txt`)
