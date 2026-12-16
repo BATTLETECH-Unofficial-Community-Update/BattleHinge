@@ -736,8 +736,25 @@ static int bh_open(const char *path, int oflag, ...)
     return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
 }
 
+/* libcoreclr.dylib imports open$NOCANCEL and never plain open, so this is the hook its opens arrive through. */
+extern int bh_libc_open_nocancel(const char *path, int oflag, ...) __asm("_open$NOCANCEL");
+
+static int bh_open_nocancel(const char *path, int oflag, ...)
+{
+    int has_mode = open_needs_mode(oflag);
+    mode_t mode = 0;
+    if (has_mode) {
+        va_list ap;
+        va_start(ap, oflag);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
+}
+
 BH_DYLD_INTERPOSE(bh_dlsym, dlsym)
 BH_DYLD_INTERPOSE(bh_open, open)
+BH_DYLD_INTERPOSE(bh_open_nocancel, bh_libc_open_nocancel)
 #elif defined(__linux__)
 void *dlsym(void *handle, const char *symbol)
 {

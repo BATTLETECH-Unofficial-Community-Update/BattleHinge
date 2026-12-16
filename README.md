@@ -19,7 +19,7 @@ A minimal, clean-room LGPL-2.1 native bootstrapper built specifically for **HBS 
 - **Linux x64 (`libbattlehinge.so`) & macOS Universal2 (`libbattlehinge.dylib`):**
   - Launched via [`scripts/run.sh`](scripts/run.sh) (`LD_PRELOAD` on Linux, `DYLD_INSERT_LIBRARIES` on macOS, auto-detecting native `arm64` vs Rosetta `x86_64` via `lipo -archs`).
   - Intercepts both `dlopen`/`dlsym` lookups (Linux exported `dlsym` via `dlvsym`, macOS `__DATA,__interpose`) and flat symbols for Mono (`mono_set_assemblies_path`, `mono_set_assemblies_path_null_separated`, `mono_jit_init_version`) and CoreCLR (`coreclr_initialize` `APP_PATHS` + TPA + `coreclr_create_delegate`).
-  - Redirects the CoreCLR library's own read-only `open`/`open64` opens on existing non-BCL `Managed/<Name>.dll` to `Mods/.modtek/AssembliesShimmed|Injected` (and `Mods/ModTek/AssembliesOverride`), including those made while `Doorstop.Entrypoint.Start` runs. Opens from any other library, managed file reads included, are left alone.
+  - Redirects the CoreCLR library's own read-only opens (`open`/`open64` on Linux, `open`/`open$NOCANCEL` on macOS) of existing non-BCL `Managed/<Name>.dll` to `Mods/.modtek/AssembliesShimmed|Injected` (and `Mods/ModTek/AssembliesOverride`), including those made while `Doorstop.Entrypoint.Start` runs. Opens from any other library, managed file reads included, are left alone.
 
 ## Testing & Building Locally
 

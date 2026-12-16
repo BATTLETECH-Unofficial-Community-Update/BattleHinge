@@ -19,6 +19,11 @@ static int g_dummy_klass;
 static int g_dummy_method;
 static int g_dummy_host;
 
+#ifdef __APPLE__
+/* The real libcoreclr.dylib opens assemblies through open$NOCANCEL, so the mock runtime must too. */
+extern int mock_open_nocancel(const char *path, int oflag, ...) __asm("_open$NOCANCEL");
+#endif
+
 static void capture_env_search_paths(void)
 {
     const char *v = getenv("BH_ASSEMBLY_SEARCH_PATHS");
@@ -31,7 +36,7 @@ int mock_read_file(const char *path, char *buf, size_t cap, int use_open64)
     int fd = use_open64 ? open64(path, O_RDONLY) : open(path, O_RDONLY);
 #else
     (void)use_open64;
-    int fd = open(path, O_RDONLY);
+    int fd = mock_open_nocancel(path, O_RDONLY);
 #endif
     if (fd < 0) {
         return -1;
