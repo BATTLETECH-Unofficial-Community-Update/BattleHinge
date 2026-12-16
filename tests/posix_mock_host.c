@@ -124,21 +124,24 @@ int main(int argc, char **argv)
         failures += expect_true(st->debug_format == 1, "debug_format != 1");
         failures += expect_true(strstr(st->debug_opt, "address=127.0.0.1:55555,suspend=n") != NULL, "debug_opt mismatch");
     } else if (strcmp(mode, "coreclr") == 0) {
+        /* Where the player keeps Managed: "Data/Managed" lays out a macOS app's Contents/Resources. */
+        const char *md = getenv("MOCK_MANAGED_DIR");
+        if (!md || !md[0]) {
+            md = "Managed";
+        }
+        char expected_search[1024];
+        snprintf(expected_search, sizeof(expected_search), "Mods/ModTek/lib/u7:Mods/ModTek/lib:%s", md);
         char managed_asm[1024];
         char managed_bcl[1024];
         char orig_app[1024];
         char orig_tpa[4096];
-        snprintf(managed_asm, sizeof(managed_asm), "%s/Managed/Assembly-CSharp.dll", game_dir);
-        snprintf(managed_bcl, sizeof(managed_bcl), "%s/Managed/System.Runtime.dll", game_dir);
-        snprintf(orig_app, sizeof(orig_app), "%s/Managed", game_dir);
+        snprintf(managed_asm, sizeof(managed_asm), "%s/%s/Assembly-CSharp.dll", game_dir, md);
+        snprintf(managed_bcl, sizeof(managed_bcl), "%s/%s/System.Runtime.dll", game_dir, md);
+        snprintf(orig_app, sizeof(orig_app), "%s/%s", game_dir, md);
         snprintf(
             orig_tpa,
             sizeof(orig_tpa),
-            "%s/Managed/0Harmony.dll:%s/Managed/System.Runtime.dll:%s/Managed/Assembly-CSharp.dll",
-            game_dir,
-            game_dir,
-            game_dir
-        );
+            "%s/%s/0Harmony.dll:%s/%s/System.Runtime.dll:%s/%s/Assembly-CSharp.dll", game_dir, md, game_dir, md, game_dir, md);
 
         char pre_buf[64] = "";
         failures += expect_true(read_file_text(managed_asm, pre_buf, sizeof(pre_buf), 0) == 0, "pre-init read failed");
@@ -157,26 +160,18 @@ int main(int argc, char **argv)
         snprintf(
             expected_app,
             sizeof(expected_app),
-            "%s/Mods/ModTek/lib/u7:%s/Mods/ModTek/lib:%s/Managed",
-            game_dir,
-            game_dir,
-            game_dir
-        );
+            "%s/Mods/ModTek/lib/u7:%s/Mods/ModTek/lib:%s/%s", game_dir, game_dir, game_dir, md);
         snprintf(
             expected_tpa,
             sizeof(expected_tpa),
-            "%s/Mods/ModTek/lib/u7/0Harmony.dll:%s/Managed/System.Runtime.dll:%s/Managed/Assembly-CSharp.dll",
-            game_dir,
-            game_dir,
-            game_dir
-        );
+            "%s/Mods/ModTek/lib/u7/0Harmony.dll:%s/%s/System.Runtime.dll:%s/%s/Assembly-CSharp.dll", game_dir, game_dir, md, game_dir, md);
 
         failures += expect_true(st->coreclr_start_calls == 1, "coreclr_start_calls != 1");
         failures += expect_true(strcmp(st->app_paths, expected_app) == 0, "APP_PATHS rewrite mismatch");
         failures += expect_true(strcmp(st->tpa, expected_tpa) == 0, "TPA rewrite mismatch");
         failures += expect_streq(
             st->env_search_paths,
-            "Mods/ModTek/lib/u7:Mods/ModTek/lib:Managed",
+            expected_search,
             "coreclr BH_ASSEMBLY_SEARCH_PATHS mismatch"
         );
         failures += expect_true(strcmp(st->delegate_assembly, "ModTek.Preloader") == 0, "delegate_assembly mismatch");

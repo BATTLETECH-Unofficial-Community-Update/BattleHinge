@@ -108,6 +108,18 @@ grep -q "posix dlsym: wrapped coreclr_initialize" "${TMP_GAME}/battlehinge.log"
 grep -q "coreclr TPA:" "${TMP_GAME}/battlehinge.log"
 grep -q "AssembliesShimmed/Assembly-CSharp.dll" "${TMP_GAME}/battlehinge.log"
 
+# A macOS app keeps Managed in Data/, and UCU's (and ModTek's) start script links BattleTech_Data to it for mods. The runtime's
+# own paths still name Data/Managed, so that is the folder whose assemblies must be overridden.
+mv "${TMP_GAME}/Managed" "${TMP_GAME}/Data.Managed"
+mkdir -p "${TMP_GAME}/Data"
+mv "${TMP_GAME}/Data.Managed" "${TMP_GAME}/Data/Managed"
+ln -s Data "${TMP_GAME}/BattleTech_Data"
+MOCK_MANAGED_DIR="Data/Managed" run_preloaded coreclr
+grep -q "coreclr TPA: ${TMP_GAME}/Data/Managed/0Harmony.dll -> " "${TMP_GAME}/battlehinge.log"
+echo "PASS	macos-data-managed-with-BattleTech_Data-link"
+rm "${TMP_GAME}/BattleTech_Data"
+mv "${TMP_GAME}/Data/Managed" "${TMP_GAME}/Managed"
+
 cat > "${TMP_GAME}/battlehinge_config.ini" << 'EOF'
 [General]
 enabled=false

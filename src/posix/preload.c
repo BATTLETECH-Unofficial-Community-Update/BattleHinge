@@ -348,10 +348,12 @@ static void bh_posix_init(void)
 
     resolve_posix_assembly_paths();
 
+    /* Data/ before BattleTech_Data/: on macOS Data/Managed is the real folder and the one the runtime's TPA and opens name,
+     * while BattleTech_Data is a link to Data that mod launch scripts add. Picking the link would override nothing. */
     static const char *const k_managed_candidates[3] = {
         "Managed/",
-        "BattleTech_Data/Managed/",
-        "Data/Managed/"
+        "Data/Managed/",
+        "BattleTech_Data/Managed/"
     };
     g_managed_dir[0] = '\0';
     for (int i = 0; i < 3; i++) {
