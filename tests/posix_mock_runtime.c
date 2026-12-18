@@ -20,15 +20,9 @@ static int g_dummy_method;
 static int g_dummy_host;
 
 #ifdef __APPLE__
-/* The real libcoreclr.dylib opens assemblies through open$NOCANCEL, so the mock runtime must too. */
+/* Exercise the same open variant used by libcoreclr.dylib. */
 extern int mock_open_nocancel(const char *path, int oflag, ...) __asm("_open$NOCANCEL");
 #endif
-
-static void capture_env_search_paths(void)
-{
-    const char *v = getenv("BH_ASSEMBLY_SEARCH_PATHS");
-    snprintf(g_state.env_search_paths, sizeof(g_state.env_search_paths), "%s", v ? v : "");
-}
 
 int mock_read_file(const char *path, char *buf, size_t cap, int use_open64)
 {
@@ -52,11 +46,10 @@ int mock_read_file(const char *path, char *buf, size_t cap, int use_open64)
 
 static void mock_coreclr_start(void)
 {
-    capture_env_search_paths();
-    /* ModTek's preloader loads the shimmed Assembly-CSharp here; coreclr binds it to its TPA path. */
-    const char *asm_path = strrchr(g_state.tpa, ':');
+    /* Simulate an assembly probe by the runtime while the entry point runs. */
+    const char *asm_path = getenv("MOCK_ASSEMBLY_PATH");
     if (asm_path) {
-        mock_read_file(asm_path + 1, g_state.start_opened_text, sizeof(g_state.start_opened_text), 1);
+        mock_read_file(asm_path, g_state.start_opened_text, sizeof(g_state.start_opened_text), 1);
     }
     g_state.coreclr_start_calls++;
 }
@@ -128,19 +121,16 @@ void *mono_assembly_get_image(void *assembly)
 void *mono_class_from_name(void *image, const char *ns, const char *name)
 {
     (void)image;
-    if (ns && name && strcmp(ns, "Doorstop") == 0 && strcmp(name, "Entrypoint") == 0) {
-        return &g_dummy_klass;
-    }
-    return NULL;
+    snprintf(g_state.mono_namespace, sizeof(g_state.mono_namespace), "%s", ns ? ns : "");
+    snprintf(g_state.mono_class, sizeof(g_state.mono_class), "%s", name ? name : "");
+    return ns && name ? &g_dummy_klass : NULL;
 }
 
 void *mono_class_get_method_from_name(void *klass, const char *name, int param_count)
 {
     (void)klass;
-    if (name && strcmp(name, "Start") == 0 && param_count == 0) {
-        return &g_dummy_method;
-    }
-    return NULL;
+    snprintf(g_state.mono_method, sizeof(g_state.mono_method), "%s", name ? name : "");
+    return name && param_count == 0 ? &g_dummy_method : NULL;
 }
 
 void *mono_runtime_invoke(void *method, void *obj, void **params, void **exc)
@@ -151,7 +141,6 @@ void *mono_runtime_invoke(void *method, void *obj, void **params, void **exc)
     if (exc) {
         *exc = NULL;
     }
-    capture_env_search_paths();
     g_state.mono_start_calls++;
     return NULL;
 }

@@ -8,12 +8,9 @@
 #include "../mono_hook.h"
 
 #include <dlfcn.h>
-#include <fcntl.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -36,35 +33,27 @@
 #endif
 
 typedef void *(*bh_dlsym_fn)(void *handle, const char *symbol);
-typedef int (*bh_open_fn)(const char *path, int oflag, ...);
 
 static bh_config g_cfg;
 static int g_initialized;
 static int g_in_init;
 static int g_active;
-static _Thread_local int g_in_open_hook;
 
 static char g_exe_path[BH_MAX_PATH];
 static char g_game_dir[BH_MAX_PATH];
 static char g_managed_dir[BH_MAX_PATH];
-static size_t g_managed_dir_len;
 static char g_target_path[BH_MAX_PATH];
 static char g_target_dir[BH_MAX_PATH];
-static char g_platform_dir[BH_MAX_PATH];
 static char g_target_asm[256];
 static char g_unity_version[64];
 static bh_effective_paths g_paths;
-static int g_search_paths_published;
 
 static bh_mono_api g_mono_api;
 static bh_coreclr_initialize_fn g_real_coreclr_init;
-static void *g_coreclr_fbase;
 static bh_coreclr_create_delegate_fn g_real_coreclr_create_delegate;
 
 #if defined(__linux__)
 static bh_dlsym_fn g_real_dlsym;
-static bh_open_fn g_real_open;
-static bh_open_fn g_real_open64;
 
 static bh_dlsym_fn resolve_real_dlsym(void)
 {
@@ -93,35 +82,12 @@ static void *bh_next_sym(void *handle, const char *symbol)
     return fn ? fn(handle, symbol) : NULL;
 }
 
-static int bh_call_real_open(const char *path, int oflag, int has_mode, mode_t mode, int is_64)
-{
-    if (is_64) {
-        if (!g_real_open64) {
-            g_real_open64 = (bh_open_fn)bh_next_sym(RTLD_NEXT, "open64");
-        }
-        if (g_real_open64) {
-            return has_mode ? g_real_open64(path, oflag, mode) : g_real_open64(path, oflag);
-        }
-    }
-    if (!g_real_open) {
-        g_real_open = (bh_open_fn)bh_next_sym(RTLD_NEXT, "open");
-    }
-    if (!g_real_open) {
-        return -1;
-    }
-    return has_mode ? g_real_open(path, oflag, mode) : g_real_open(path, oflag);
-}
 #else
 static void *bh_next_sym(void *handle, const char *symbol)
 {
     return dlsym(handle, symbol);
 }
 
-static int bh_call_real_open(const char *path, int oflag, int has_mode, mode_t mode, int is_64)
-{
-    (void)is_64;
-    return has_mode ? open(path, oflag, mode) : open(path, oflag);
-}
 #endif
 
 static int posix_path_exists(const char *path)
@@ -176,7 +142,7 @@ static void trim_trailing_slashes(char *path)
     }
 }
 
-static void resolve_mono_override_dir(const char *raw, char *out, size_t out_cap)
+static void resolve_posix_path(const char *raw, char *out, size_t out_cap)
 {
     bh_join_path(out, out_cap, g_game_dir, raw, '/');
     trim_trailing_slashes(out);
@@ -275,22 +241,19 @@ static void resolve_posix_assembly_paths(void)
         &g_cfg,
         g_unity_version,
         g_game_dir,
-        g_platform_dir,
-        g_target_dir,
         '/',
         ':',
-        BH_CASE_INSENSITIVE_PATHS,
-        resolve_mono_override_dir,
+        resolve_posix_path,
         &g_paths
     );
 
     bh_log(
         "posix unity version=%s; assembly override=[%s] fallback=[%s] (src=%s/%s)",
         g_unity_version[0] ? g_unity_version : "(unknown)",
-        g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
-        g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)",
-        g_paths.override_from_assembly_paths ? "AssemblyPaths" : "legacy",
-        g_paths.fallback_from_assembly_paths ? "AssemblyPaths" : "legacy"
+        g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
+        g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)",
+        g_paths.override_from_assembly_paths ? "AssemblyPaths" : "none",
+        g_paths.fallback_from_assembly_paths ? "AssemblyPaths" : "none"
     );
 }
 
@@ -319,6 +282,12 @@ static void bh_posix_init(void)
         return;
     }
 
+    if (!g_cfg.target_assembly[0]) {
+        bh_log("no target_assembly configured in %s: nothing to load", BH_CONFIG_FILENAME);
+        g_in_init = 0;
+        return;
+    }
+
     bh_join_path(g_target_path, sizeof(g_target_path), g_game_dir, g_cfg.target_assembly, '/');
     if (!posix_path_exists(g_target_path)) {
         bh_log("no target %s: nothing to load", g_target_path);
@@ -337,40 +306,17 @@ static void bh_posix_init(void)
         }
     }
 
-    bh_coreclr_resolve_platform_dir(
-        g_target_dir,
-        g_cfg.coreclr_platform_subdir,
-        '/',
-        posix_dir_exists,
-        g_platform_dir,
-        sizeof(g_platform_dir)
-    );
-
     resolve_posix_assembly_paths();
 
-    /* Data/ before BattleTech_Data/: on macOS Data/Managed is the real folder and the one the runtime's TPA and opens name,
-     * while BattleTech_Data is a link to Data that mod launch scripts add. Picking the link would override nothing. */
-    static const char *const k_managed_candidates[3] = {
-        "Managed/",
-        "Data/Managed/",
-        "BattleTech_Data/Managed/"
-    };
-    g_managed_dir[0] = '\0';
-    for (int i = 0; i < 3; i++) {
-        char cand[BH_MAX_PATH];
-        bh_join_path(cand, sizeof(cand), g_game_dir, k_managed_candidates[i], '/');
-        if (posix_dir_exists(cand)) {
-            snprintf(g_managed_dir, sizeof(g_managed_dir), "%s", cand);
-            break;
-        }
-    }
-    if (!g_managed_dir[0]) {
-        bh_join_path(g_managed_dir, sizeof(g_managed_dir), g_game_dir, "Managed/", '/');
-    }
-    g_managed_dir_len = strlen(g_managed_dir);
-
+    bh_select_managed_dir(
+        g_game_dir,
+        '/',
+        posix_dir_exists,
+        g_managed_dir,
+        sizeof(g_managed_dir)
+    );
     g_active = 1;
-    bh_log("posix active: game=%s target=%s platform=%s managed=%s", g_game_dir, g_target_path, g_platform_dir, g_managed_dir);
+    bh_log("posix active: game=%s target=%s managed=%s", g_game_dir, g_target_path, g_managed_dir);
     g_in_init = 0;
 }
 
@@ -424,31 +370,6 @@ static void populate_mono_api(void *handle)
     }
 }
 
-static void publish_search_paths(
-    const char *orig_paths,
-    int orig_is_null_sep,
-    const char *override_dirs,
-    const char *fallback_dirs
-)
-{
-    char buf[BH_MAX_PATH_LIST];
-    bh_build_relative_search_paths(
-        g_game_dir,
-        override_dirs,
-        orig_paths,
-        orig_is_null_sep,
-        fallback_dirs,
-        '/',
-        ':',
-        BH_CASE_INSENSITIVE_PATHS,
-        buf,
-        sizeof(buf)
-    );
-    setenv("BH_ASSEMBLY_SEARCH_PATHS", buf, 1);
-    g_search_paths_published = 1;
-    bh_log("BH_ASSEMBLY_SEARCH_PATHS=%s", buf[0] ? buf : "(none)");
-}
-
 static void bh_hooked_mono_set_assemblies_path(const char *path)
 {
     bh_posix_init();
@@ -459,13 +380,12 @@ static void bh_hooked_mono_set_assemblies_path(const char *path)
         return;
     }
     if (g_active) {
-        publish_search_paths(path, 0, g_paths.mono_override, g_paths.mono_fallback);
-        char *combined = bh_mono_rewrite_assemblies_path(path, g_paths.mono_override, g_paths.mono_fallback, ':');
+        char *combined = bh_mono_rewrite_assemblies_path(path, g_paths.override_paths, g_paths.fallback_paths, ':');
         if (combined) {
             bh_log(
                 "posix mono_set_assemblies_path: override=%s fallback=%s",
-                g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
-                g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)"
+                g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
+                g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)"
             );
             g_mono_api.set_assemblies_path(combined);
             free(combined);
@@ -485,13 +405,12 @@ static void bh_hooked_mono_set_assemblies_path_null_sep(const char *path)
         return;
     }
     if (g_active) {
-        publish_search_paths(path, 1, g_paths.mono_override, g_paths.mono_fallback);
-        char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_paths.mono_override, g_paths.mono_fallback, ':');
+        char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_paths.override_paths, g_paths.fallback_paths, ':');
         if (combined) {
             bh_log(
                 "posix mono_set_assemblies_path_null_separated: override=%s fallback=%s",
-                g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
-                g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)"
+                g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
+                g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)"
             );
             g_mono_api.set_assemblies_path_null_sep(combined);
             free(combined);
@@ -507,9 +426,6 @@ static bh_mono_domain *bh_hooked_mono_jit_init_version(const char *root_domain_n
     populate_mono_api(RTLD_NEXT);
     if (!g_active) {
         return g_mono_api.jit_init_version ? g_mono_api.jit_init_version(root_domain_name, runtime_version) : NULL;
-    }
-    if (!g_search_paths_published) {
-        publish_search_paths(g_managed_dir, 0, g_paths.mono_override, g_paths.mono_fallback);
     }
     return bh_mono_on_jit_init(&g_mono_api, &g_cfg, g_target_path, g_exe_path, root_domain_name, runtime_version);
 }
@@ -538,22 +454,42 @@ static int bh_hooked_coreclr_initialize(
         return g_real_coreclr_init(exe_path, app_domain_friendly_name, property_count, property_keys, property_values, host_handle, domain_id);
     }
 
-    const char **v2 = (const char **)malloc(sizeof(char *) * (size_t)property_count);
+    const char **v2 = property_count > 0 && property_keys && property_values
+        ? (const char **)malloc(sizeof(char *) * (size_t)property_count) : NULL;
     if (!v2) {
+        int found_app_paths = 0;
+        int found_tpa = 0;
+        bh_log("posix coreclr_initialize: APP_PATHS and TRUSTED_PLATFORM_ASSEMBLIES rewrites skipped (no properties, invalid arrays, or allocation failed)");
+        for (int i = 0; property_keys && property_values && i < property_count; i++) {
+            if (property_keys[i] && strcmp(property_keys[i], "APP_PATHS") == 0) {
+                found_app_paths = 1;
+                bh_log("posix coreclr_initialize APP_PATHS: original=[%s] effective=[%s]", property_values[i] ? property_values[i] : "(null)", property_values[i] ? property_values[i] : "(null)");
+            } else if (property_keys[i] && strcmp(property_keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
+                found_tpa = 1;
+                bh_log("posix coreclr_initialize TRUSTED_PLATFORM_ASSEMBLIES: original=[%s] effective=[%s]", property_values[i] ? property_values[i] : "(null)", property_values[i] ? property_values[i] : "(null)");
+            }
+        }
+        if (!found_app_paths) {
+            bh_log("posix coreclr_initialize APP_PATHS: original=(absent) effective=(absent)");
+        }
+        if (!found_tpa) {
+            bh_log("posix coreclr_initialize TRUSTED_PLATFORM_ASSEMBLIES: original=(absent) effective=(absent)");
+        }
         return g_real_coreclr_init(exe_path, app_domain_friendly_name, property_count, property_keys, property_values, host_handle, domain_id);
     }
 
     char *alloc_app_paths = NULL;
     char *alloc_tpa = NULL;
-    const char *orig_app_paths = NULL;
+    int found_app_paths = 0;
+    int found_tpa = 0;
     for (int i = 0; i < property_count; i++) {
         v2[i] = property_values[i];
-        if (strcmp(property_keys[i], "APP_PATHS") == 0) {
-            orig_app_paths = property_values[i];
+        if (property_keys[i] && strcmp(property_keys[i], "APP_PATHS") == 0) {
+            found_app_paths = 1;
             alloc_app_paths = bh_coreclr_rewrite_app_paths(
                 property_values[i],
-                g_paths.coreclr_override,
-                g_paths.coreclr_fallback,
+                g_paths.override_paths,
+                g_paths.fallback_paths,
                 g_target_dir,
                 ':',
                 BH_CASE_INSENSITIVE_PATHS
@@ -561,28 +497,27 @@ static int bh_hooked_coreclr_initialize(
             if (alloc_app_paths) {
                 v2[i] = alloc_app_paths;
             }
-        } else if (strcmp(property_keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
-            alloc_tpa = bh_coreclr_rewrite_tpa(
-                property_values[i],
-                g_managed_dir,
-                g_paths.coreclr_override,
-                '/',
-                ':',
-                BH_CASE_INSENSITIVE_PATHS,
-                posix_path_exists
-            );
-            if (alloc_tpa) {
-                v2[i] = alloc_tpa;
+            bh_log("posix coreclr_initialize APP_PATHS: original=[%s] effective=[%s]", property_values[i] ? property_values[i] : "(null)", v2[i] ? v2[i] : "(null)");
+        } else if (property_keys[i] && strcmp(property_keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
+            found_tpa = 1;
+            if (!alloc_tpa) {
+                static const char *const allowlist[] = BH_CORECLR_TPA_ALLOWLIST;
+                alloc_tpa = bh_coreclr_filter_tpa(property_values[i], allowlist, sizeof(allowlist) / sizeof(allowlist[0]), '/', ':', BH_CASE_INSENSITIVE_PATHS);
+                if (alloc_tpa) {
+                    v2[i] = alloc_tpa;
+                }
+            } else {
+                bh_log("posix coreclr_initialize: duplicate TRUSTED_PLATFORM_ASSEMBLIES; preserving original");
             }
+            bh_log("posix coreclr_initialize TRUSTED_PLATFORM_ASSEMBLIES: original=[%s] effective=[%s]", property_values[i] ? property_values[i] : "(null)", v2[i] ? v2[i] : "(null)");
         }
     }
-
-    publish_search_paths(
-        (orig_app_paths && orig_app_paths[0]) ? orig_app_paths : g_managed_dir,
-        0,
-        g_paths.coreclr_override,
-        g_paths.coreclr_fallback
-    );
+    if (!found_app_paths) {
+        bh_log("posix coreclr_initialize APP_PATHS: original=(absent) effective=(absent)");
+    }
+    if (!found_tpa) {
+        bh_log("posix coreclr_initialize TRUSTED_PLATFORM_ASSEMBLIES: original=(absent) effective=(absent)");
+    }
 
     int rc = g_real_coreclr_init(exe_path, app_domain_friendly_name, property_count, property_keys, v2, host_handle, domain_id);
     free(alloc_app_paths);
@@ -592,8 +527,15 @@ static int bh_hooked_coreclr_initialize(
     bh_log("posix coreclr_initialize rc=0x%08x", rc);
     if (rc >= 0 && g_real_coreclr_create_delegate) {
         void (*start)(void) = NULL;
-        int rc2 = g_real_coreclr_create_delegate(*host_handle, *domain_id, g_target_asm, "Doorstop.Entrypoint", "Start", (void **)&start);
-        bh_log("posix %s Doorstop.Entrypoint.Start: create_delegate rc=0x%08x", g_target_asm, rc2);
+        int rc2 = g_real_coreclr_create_delegate(
+            *host_handle,
+            *domain_id,
+            g_target_asm,
+            BH_ENTRYPOINT_TYPE,
+            BH_ENTRYPOINT_METHOD,
+            (void **)&start
+        );
+        bh_log("posix %s %s: create_delegate rc=0x%08x", g_target_asm, BH_ENTRYPOINT_FULL_NAME, rc2);
         if (rc2 >= 0 && start) {
             start();
             bh_log("posix coreclr: entry point returned");
@@ -643,149 +585,19 @@ static void *bh_dlsym_impl(void *handle, const char *symbol)
     return real_ptr;
 }
 
-/*
- * Only coreclr's own opens under Managed/ are redirected, as the Windows IAT hooks on coreclr.dll do.
- * ModTek's preloader must read the original Managed files, and the assemblies it loads during Start
- * already bind to their Managed (TPA) paths. Checking the Managed/ prefix first avoids dladdr() on
- * every non-Managed open in the game.
- */
-static int is_managed_path(const char *path)
-{
-    if (!g_managed_dir_len) {
-        return 0;
-    }
-#if BH_CASE_INSENSITIVE_PATHS
-    return strncasecmp(path, g_managed_dir, g_managed_dir_len) == 0;
-#else
-    return strncmp(path, g_managed_dir, g_managed_dir_len) == 0;
-#endif
-}
-
-static int is_coreclr_caller(const void *caller)
-{
-    void *fbase = g_coreclr_fbase;
-    if (!fbase) {
-        union {
-            bh_coreclr_initialize_fn fn;
-            void *ptr;
-        } init;
-        init.fn = g_real_coreclr_init;
-        Dl_info runtime;
-        if (!init.ptr || !dladdr(init.ptr, &runtime) || !runtime.dli_fbase) {
-            return 0;
-        }
-        fbase = runtime.dli_fbase;
-        g_coreclr_fbase = fbase;
-    }
-    Dl_info from;
-    return dladdr(caller, &from) && fbase == from.dli_fbase;
-}
-
-static int bh_open_impl(const char *path, int oflag, int has_mode, mode_t mode, int is_64, const void *caller)
-{
-    const char *target = path;
-    char redir[BH_MAX_PATH];
-
-    if (g_active && !g_in_open_hook && path && ((oflag & O_ACCMODE) == O_RDONLY)
-        && is_managed_path(path) && is_coreclr_caller(caller)) {
-        g_in_open_hook = 1;
-        if (bh_coreclr_redirect_managed_path(
-                path,
-                g_managed_dir,
-                g_game_dir,
-                '/',
-                BH_CASE_INSENSITIVE_PATHS,
-                posix_path_exists,
-                redir,
-                sizeof(redir),
-                is_64 ? "open64" : "open"
-            )) {
-            target = redir;
-        }
-        g_in_open_hook = 0;
-    }
-
-    return bh_call_real_open(target, oflag, has_mode, mode, is_64);
-}
-
-static int open_needs_mode(int oflag)
-{
-    int mask = O_CREAT;
-#ifdef O_TMPFILE
-    mask |= O_TMPFILE;
-#endif
-    return (oflag & mask) != 0;
-}
-
 #ifdef __APPLE__
 static void *bh_dlsym(void *handle, const char *symbol)
 {
     return bh_dlsym_impl(handle, symbol);
 }
 
-static int bh_open(const char *path, int oflag, ...)
-{
-    int has_mode = open_needs_mode(oflag);
-    mode_t mode = 0;
-    if (has_mode) {
-        va_list ap;
-        va_start(ap, oflag);
-        mode = (mode_t)va_arg(ap, int);
-        va_end(ap);
-    }
-    return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
-}
-
-/* libcoreclr.dylib imports open$NOCANCEL and never plain open, so this is the hook its opens arrive through. */
-extern int bh_libc_open_nocancel(const char *path, int oflag, ...) __asm("_open$NOCANCEL");
-
-static int bh_open_nocancel(const char *path, int oflag, ...)
-{
-    int has_mode = open_needs_mode(oflag);
-    mode_t mode = 0;
-    if (has_mode) {
-        va_list ap;
-        va_start(ap, oflag);
-        mode = (mode_t)va_arg(ap, int);
-        va_end(ap);
-    }
-    return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
-}
-
 BH_DYLD_INTERPOSE(bh_dlsym, dlsym)
-BH_DYLD_INTERPOSE(bh_open, open)
-BH_DYLD_INTERPOSE(bh_open_nocancel, bh_libc_open_nocancel)
 #elif defined(__linux__)
 void *dlsym(void *handle, const char *symbol)
 {
     return bh_dlsym_impl(handle, symbol);
 }
 
-int open(const char *path, int oflag, ...)
-{
-    int has_mode = open_needs_mode(oflag);
-    mode_t mode = 0;
-    if (has_mode) {
-        va_list ap;
-        va_start(ap, oflag);
-        mode = (mode_t)va_arg(ap, int);
-        va_end(ap);
-    }
-    return bh_open_impl(path, oflag, has_mode, mode, 0, __builtin_return_address(0));
-}
-
-int open64(const char *path, int oflag, ...)
-{
-    int has_mode = open_needs_mode(oflag);
-    mode_t mode = 0;
-    if (has_mode) {
-        va_list ap;
-        va_start(ap, oflag);
-        mode = (mode_t)va_arg(ap, int);
-        va_end(ap);
-    }
-    return bh_open_impl(path, oflag, has_mode, mode, 1, __builtin_return_address(0));
-}
 #endif
 
 /* Direct-export fallback wrappers for targets linked without dlsym. */

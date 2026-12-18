@@ -22,18 +22,6 @@ typedef int (*bh_coreclr_create_delegate_fn)(
     void **delegate_out
 );
 
-typedef int (*bh_path_exists_fn)(const char *path);
-
-/* Finds <target_dir>/<configured_subdir> (e.g. coreclr10), falling back to <target_dir>/net10. */
-int bh_coreclr_resolve_platform_dir(
-    const char *target_dir,
-    const char *configured_subdir,
-    char path_sep,
-    bh_path_exists_fn dir_exists,
-    char *out,
-    size_t out_cap
-);
-
 /* Rewrites APP_PATHS to [override_dirs,] orig_app_paths [, fallback_dirs] [, target_dir if not already present]. Caller frees returned string. */
 char *bh_coreclr_rewrite_app_paths(
     const char *orig_app_paths,
@@ -44,28 +32,7 @@ char *bh_coreclr_rewrite_app_paths(
     int case_insensitive
 );
 
-/* Rewrites non-BCL Managed/<Name>.dll TPA entries using override_dirs left-to-right. */
-char *bh_coreclr_rewrite_tpa(
-    const char *orig_tpa,
-    const char *managed_dir_with_sep,
-    const char *override_dirs,
-    char path_sep,
-    char list_sep,
-    int case_insensitive,
-    bh_path_exists_fn file_exists
-);
-
-/* Redirects existing non-BCL Managed/<Name>.dll to AssembliesShimmed, AssembliesInjected, or AssembliesOverride. */
-int bh_coreclr_redirect_managed_path(
-    const char *path,
-    const char *managed_dir_with_sep,
-    const char *game_dir,
-    char path_sep,
-    int case_insensitive,
-    bh_path_exists_fn file_exists,
-    char *out,
-    size_t out_cap,
-    const char *via
-);
+/* Filters by exact basename; NULL input or allocation failure returns NULL. Caller frees the result. */
+char *bh_coreclr_filter_tpa(const char *orig_tpa, const char *const *allowlist, size_t allowlist_count, char path_sep, char list_sep, int case_insensitive);
 
 #endif

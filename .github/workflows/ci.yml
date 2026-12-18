@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Check the redirect against a real .NET runtime
+      - name: Check assembly probing against a real .NET runtime
         run: bash tests/realruntime/run.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -48,17 +48,8 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Check the redirect against a real .NET runtime
+      - name: Check assembly probing against a real .NET runtime
         run: bash tests/realruntime/run.sh
-      # v0.4.2 hooks open but not open$NOCANCEL, so it must load the original here; that shows this test can tell.
-      - name: Control - the released v0.4.2 loader does not redirect
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          gh release download v0.4.2 --repo "${GITHUB_REPOSITORY}" --pattern battlehinge_all_0.4.2.zip --dir "${RUNNER_TEMP}/old"
-          unzip -q "${RUNNER_TEMP}/old/battlehinge_all_0.4.2.zip" -d "${RUNNER_TEMP}/old/x"
-          EXPECT=ORIG BH_LIB="${RUNNER_TEMP}/old/x/macos-universal/libbattlehinge.dylib" bash tests/realruntime/run.sh
       - uses: actions/upload-artifact@v7
         with:
           name: battlehinge-macos-universal

@@ -14,12 +14,14 @@ typedef struct bh_mock_state {
     char mono_assemblies_path[2048];
     char debug_opt[512];
     char opened_assembly[1024];
+    char mono_namespace[256];
+    char mono_class[256];
+    char mono_method[256];
     char app_paths[2048];
     char tpa[4096];
     char delegate_assembly[256];
     char delegate_type[256];
     char delegate_method[256];
-    char env_search_paths[1024];
     char start_opened_text[64];
 } bh_mock_state;
 

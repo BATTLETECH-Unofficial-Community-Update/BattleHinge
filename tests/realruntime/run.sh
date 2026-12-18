@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # Preloads BattleHinge into a host that starts a real .NET 10 runtime and checks which Assembly-CSharp it loads.
 # Needs the .NET 10 SDK and a C compiler. BH_LIB picks the loader under test (default: the one just built).
-# EXPECT=ORIG is the control for a loader that is known not to redirect; it still requires the loader to have run.
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 REPO_ROOT="$(cd "${HERE}/../.." && pwd -P)"
-EXPECT="${EXPECT:-SHIMMED}"
 
 if [ "$(uname -s)" = "Darwin" ]; then
   MAC=1
@@ -19,23 +17,21 @@ else
 fi
 test -f "${BH_LIB}"
 
-# "Microsoft.NETCore.App 10.0.x [<dir>]": the newest 10.0 runtime.
-RUNTIME_DIR="$(dotnet --list-runtimes | sed -n 's/^Microsoft\.NETCore\.App \(10\.[^ ]*\) \[\(.*\)\]$/\2\/\1/p' | tail -n 1)"
-test -f "${RUNTIME_DIR}/${CORECLR}"
+# "Microsoft.NETCore.App 10.0.x [<dir>]": the newest 10.0 runtime, unless explicitly selected.
+RUNTIME_DIR="${RUNTIME_DIR:-$(dotnet --list-runtimes | sed -n 's/^Microsoft\.NETCore\.App \(10\.[^ ]*\) \[\(.*\)\]$/\2\/\1/p' | tail -n 1)}"
+CORECLR_PATH="${CORECLR_PATH:-${RUNTIME_DIR}/${CORECLR}}"
+test -f "${CORECLR_PATH}"
 echo "runtime: ${RUNTIME_DIR}"
-if [ "${MAC}" = 1 ]; then
-  echo "libcoreclr open imports: $(nm -u "${RUNTIME_DIR}/${CORECLR}" | grep '^_open' | tr '\n' ' ')"
-fi
-
-# pwd -P: macOS temp folders sit behind a /var symlink, and the loader compares path prefixes.
+echo "coreclr: ${CORECLR_PATH}"
+# pwd -P: macOS temp folders sit behind a /var symlink.
 WORK="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "${WORK}"' EXIT
 
 cp -R "${HERE}/game" "${HERE}/probe" "${WORK}/"
-dotnet build "${WORK}/game/Game.csproj" -c Release -o "${WORK}/orig" --nologo -v quiet
+dotnet build "${WORK}/game/Game.csproj" -c Release -o "${WORK}/orig" -p:RuntimeDir="${RUNTIME_DIR}" --nologo -v quiet
 cp -R "${HERE}/game" "${WORK}/game-shimmed"
-dotnet build "${WORK}/game-shimmed/Game.csproj" -c Release -o "${WORK}/shimmed" -p:Shimmed=true --nologo -v quiet
-dotnet build "${WORK}/probe/Probe.csproj" -c Release -o "${WORK}/probe-out" -p:GameAssembly="${WORK}/orig/Assembly-CSharp.dll" --nologo -v quiet
+dotnet build "${WORK}/game-shimmed/Game.csproj" -c Release -o "${WORK}/shimmed" -p:Shimmed=true -p:RuntimeDir="${RUNTIME_DIR}" --nologo -v quiet
+dotnet build "${WORK}/probe/Probe.csproj" -c Release -o "${WORK}/probe-out" -p:GameAssembly="${WORK}/orig/Assembly-CSharp.dll" -p:RuntimeDir="${RUNTIME_DIR}" --nologo -v quiet
 
 if [ "${MAC}" = 1 ]; then
   GAME="${WORK}/Probe.app/Contents/Resources"
@@ -53,29 +49,48 @@ if [ "${MAC}" = 1 ]; then ln -s Data "${GAME}/BattleTech_Data"; fi
 cp "${WORK}/orig/Assembly-CSharp.dll" "${MANAGED}/"
 cp "${WORK}/shimmed/Assembly-CSharp.dll" "${GAME}/Mods/.modtek/AssembliesShimmed/"
 cp "${WORK}/probe-out/BhProbe.dll" "${GAME}/Mods/ModTek/lib/"
-printf '[General]\nenabled=true\ntarget_assembly=Mods\\ModTek\\lib\\BhProbe.dll\n' > "${GAME}/battlehinge_config.ini"
-
 if [ "${MAC}" = 1 ]; then
   cc -std=c11 -Wall -Wextra -Werror "${HERE}/host.c" -o "${HOST}"
-  OUTPUT="$(DYLD_INSERT_LIBRARIES="${BH_LIB}" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 "${HOST}" "${RUNTIME_DIR}" "${RUNTIME_DIR}/${CORECLR}" "${MANAGED}")" || RC=$?
 else
   cc -std=gnu11 -Wall -Wextra -Werror "${HERE}/host.c" -o "${HOST}" -ldl
-  OUTPUT="$(LD_PRELOAD="${BH_LIB}" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 "${HOST}" "${RUNTIME_DIR}" "${RUNTIME_DIR}/${CORECLR}" "${MANAGED}")" || RC=$?
 fi
 
 LOG="${GAME}/battlehinge.log"
-echo "${OUTPUT}"
-cat "${LOG}"
-
 fail() {
   echo "REAL RUNTIME RESULT: FAIL ($1)" >&2
   exit 1
 }
 
-[ "${RC:-0}" = 0 ] || fail "host exited ${RC}"
-grep -q "posix coreclr: entry point returned" "${LOG}" || fail "the loader did not run its target"
-[ "${OUTPUT}" = "loaded=${EXPECT}" ] || fail "expected loaded=${EXPECT}"
-if [ "${EXPECT}" = SHIMMED ]; then
-  grep -q "coreclr open.*Assembly-CSharp.dll -> .*AssembliesShimmed/Assembly-CSharp.dll" "${LOG}" || fail "no redirect in battlehinge.log"
-fi
-echo "REAL RUNTIME RESULT: PASS (loaded=${EXPECT})"
+for MODE in override no-override; do
+  printf '[General]\nenabled=true\ntarget_assembly=Mods\\ModTek\\lib\\BhProbe.dll\n\n[AssemblyPaths]\n' > "${GAME}/battlehinge_config.ini"
+  if [ "${MODE}" != no-override ]; then
+    printf 'override=Mods/.modtek/AssembliesShimmed\n' >> "${GAME}/battlehinge_config.ini"
+    EXPECTED_PATHS="${GAME}/Mods/.modtek/AssembliesShimmed:${MANAGED}:${GAME}/Mods/ModTek/lib"
+    EXPECTED=SHIMMED
+  else
+    EXPECTED_PATHS="${MANAGED}:${GAME}/Mods/ModTek/lib"
+    EXPECTED=ORIG
+  fi
+  rm -f "${LOG}"
+  RC=0
+  if [ "${MAC}" = 1 ]; then
+    OUTPUT="$(DYLD_INSERT_LIBRARIES="${BH_LIB}" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 "${HOST}" "${RUNTIME_DIR}" "${CORECLR_PATH}" "${MANAGED}")" || RC=$?
+  else
+    OUTPUT="$(LD_PRELOAD="${BH_LIB}" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 "${HOST}" "${RUNTIME_DIR}" "${CORECLR_PATH}" "${MANAGED}")" || RC=$?
+  fi
+
+  echo "--- ${MODE} ---"
+  echo "${OUTPUT}"
+  if [ -f "${LOG}" ]; then cat "${LOG}"; fi
+
+  [ "${RC}" = 0 ] || fail "${MODE}: host exited ${RC}"
+  [ -f "${LOG}" ] || fail "${MODE}: missing loader log"
+  grep -Fq "TRUSTED_PLATFORM_ASSEMBLIES: original=[" "${LOG}" || fail "${MODE}: missing original TPA"
+  grep -Fq "${MANAGED}/Assembly-CSharp.dll] effective=[${RUNTIME_DIR}/System.Private.CoreLib.dll]" "${LOG}" || fail "${MODE}: TPA was not reduced from the original list to CoreLib"
+  grep -Fq "APP_PATHS: original=[${MANAGED}] effective=[${EXPECTED_PATHS}]" "${LOG}" || fail "${MODE}: unexpected APP_PATHS"
+  grep -q "Doorstop.Entrypoint.Start: create_delegate rc=0x00000000" "${LOG}" || fail "${MODE}: the fixed entry point was not invoked"
+  grep -q "posix coreclr: entry point returned" "${LOG}" || fail "${MODE}: the loader did not run its target"
+  [ "${OUTPUT}" = "loaded=${EXPECTED}" ] || fail "${MODE}: expected ${EXPECTED}"
+done
+
+echo "REAL RUNTIME RESULT: PASS (override=SHIMMED, no override=ORIG)"
