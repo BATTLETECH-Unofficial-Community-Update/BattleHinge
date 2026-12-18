@@ -39,7 +39,7 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Check the redirect against a real .NET runtime
+      - name: Check assembly probing against a real .NET runtime
         run: bash tests/realruntime/run.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Check the redirect against a real .NET runtime
+      - name: Check assembly probing against a real .NET runtime
         run: bash tests/realruntime/run.sh
       - uses: actions/upload-artifact@v7
         with:

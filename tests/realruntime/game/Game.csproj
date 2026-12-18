@@ -3,5 +3,10 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Assembly-CSharp</AssemblyName>
     <DefineConstants Condition="'$(Shimmed)' == 'true'">$(DefineConstants);SHIMMED</DefineConstants>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
   </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(RuntimeDir)/*.dll" />
+  </ItemGroup>
 </Project>

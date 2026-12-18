@@ -57,7 +57,7 @@ static int expect_streq(const char *actual, const char *expected, const char *la
 int main(int argc, char **argv)
 {
     if (argc < 4) {
-        fprintf(stderr, "usage: %s <mock_runtime> <mono|coreclr|disabled> <game_dir>\n", argv[0]);
+        fprintf(stderr, "usage: %s <mock_runtime> <mono|coreclr|coreclr-absent|coreclr-null|coreclr-empty|coreclr-missing|disabled> <game_dir>\n", argv[0]);
         return 2;
     }
 
@@ -115,12 +115,11 @@ int main(int argc, char **argv)
         failures += expect_streq(st->domain_base_dir, game_dir, "domain_base_dir mismatch");
         failures += expect_streq(st->domain_config_file, expected_cfg, "domain_config_file mismatch");
         failures += expect_streq(st->mono_assemblies_path, expected_paths, "mono_assemblies_path mismatch");
-        failures += expect_streq(
-            st->env_search_paths,
-            "Mods/ModTek/lib/u2018:Mods/ModTek/lib:Managed:Mods/ModTek/lib/u2018/fallback",
-            "mono BH_ASSEMBLY_SEARCH_PATHS mismatch"
-        );
+        failures += expect_true(getenv("BH_ASSEMBLY_SEARCH_PATHS") == NULL, "mono published BH_ASSEMBLY_SEARCH_PATHS");
         failures += expect_streq(st->opened_assembly, expected_target, "opened_assembly mismatch");
+        failures += expect_streq(st->mono_namespace, "Doorstop", "mono entrypoint namespace mismatch");
+        failures += expect_streq(st->mono_class, "Entrypoint", "mono entrypoint class mismatch");
+        failures += expect_streq(st->mono_method, "Start", "mono entrypoint method mismatch");
         failures += expect_true(st->debug_format == 1, "debug_format != 1");
         failures += expect_true(strstr(st->debug_opt, "address=127.0.0.1:55555,suspend=n") != NULL, "debug_opt mismatch");
     } else if (strcmp(mode, "coreclr") == 0) {
@@ -129,8 +128,6 @@ int main(int argc, char **argv)
         if (!md || !md[0]) {
             md = "Managed";
         }
-        char expected_search[1024];
-        snprintf(expected_search, sizeof(expected_search), "Mods/ModTek/lib/u7:Mods/ModTek/lib:%s", md);
         char managed_asm[1024];
         char managed_bcl[1024];
         char orig_app[1024];
@@ -141,7 +138,7 @@ int main(int argc, char **argv)
         snprintf(
             orig_tpa,
             sizeof(orig_tpa),
-            "%s/%s/0Harmony.dll:%s/%s/System.Runtime.dll:%s/%s/Assembly-CSharp.dll", game_dir, md, game_dir, md, game_dir, md);
+            "%s/%s/0Harmony.dll:%s/runtime/System.Private.CoreLib.dll:%s/%s/System.Runtime.dll:%s/%s/Assembly-CSharp.dll", game_dir, md, game_dir, game_dir, md, game_dir, md);
 
         char pre_buf[64] = "";
         failures += expect_true(read_file_text(managed_asm, pre_buf, sizeof(pre_buf), 0) == 0, "pre-init read failed");
@@ -164,21 +161,17 @@ int main(int argc, char **argv)
         snprintf(
             expected_tpa,
             sizeof(expected_tpa),
-            "%s/Mods/ModTek/lib/u7/0Harmony.dll:%s/%s/System.Runtime.dll:%s/%s/Assembly-CSharp.dll", game_dir, game_dir, md, game_dir, md);
+            "%s/runtime/System.Private.CoreLib.dll", game_dir);
 
         failures += expect_true(st->coreclr_start_calls == 1, "coreclr_start_calls != 1");
         failures += expect_true(strcmp(st->app_paths, expected_app) == 0, "APP_PATHS rewrite mismatch");
         failures += expect_true(strcmp(st->tpa, expected_tpa) == 0, "TPA rewrite mismatch");
-        failures += expect_streq(
-            st->env_search_paths,
-            expected_search,
-            "coreclr BH_ASSEMBLY_SEARCH_PATHS mismatch"
-        );
+        failures += expect_true(getenv("BH_ASSEMBLY_SEARCH_PATHS") == NULL, "coreclr published BH_ASSEMBLY_SEARCH_PATHS");
         failures += expect_true(strcmp(st->delegate_assembly, "ModTek.Preloader") == 0, "delegate_assembly mismatch");
-        failures += expect_true(strcmp(st->delegate_type, "Doorstop.Entrypoint") == 0, "delegate_type mismatch");
-        failures += expect_true(strcmp(st->delegate_method, "Start") == 0, "delegate_method mismatch");
+        failures += expect_streq(st->delegate_type, "Doorstop.Entrypoint", "delegate_type mismatch");
+        failures += expect_streq(st->delegate_method, "Start", "delegate_method mismatch");
 
-        failures += expect_streq(st->start_opened_text, "SHIMMED", "runtime open during Doorstop.Entrypoint.Start was not redirected");
+        failures += expect_streq(st->start_opened_text, "ORIG", "runtime open during entry point changed");
 
         char host_buf[64] = "";
         failures += expect_true(read_file_text(managed_asm, host_buf, sizeof(host_buf), 0) == 0, "host open failed");
@@ -186,7 +179,7 @@ int main(int argc, char **argv)
 
         char post_buf[64] = "";
         failures += expect_true(p_read_file(managed_asm, post_buf, sizeof(post_buf), 0) == 0, "post-init open failed");
-        failures += expect_true(strcmp(post_buf, "SHIMMED") == 0, "post-init open was not redirected to AssembliesShimmed");
+        failures += expect_true(strcmp(post_buf, "ORIG") == 0, "post-init runtime open changed");
 
         char bcl_buf[64] = "";
         failures += expect_true(p_read_file(managed_bcl, bcl_buf, sizeof(bcl_buf), 0) == 0, "bcl open failed");
@@ -195,8 +188,27 @@ int main(int argc, char **argv)
 #if defined(__linux__)
         char post64_buf[64] = "";
         failures += expect_true(p_read_file(managed_asm, post64_buf, sizeof(post64_buf), 1) == 0, "post-init open64 failed");
-        failures += expect_true(strcmp(post64_buf, "SHIMMED") == 0, "post-init open64 was not redirected");
+        failures += expect_true(strcmp(post64_buf, "ORIG") == 0, "post-init runtime open64 changed");
 #endif
+    } else if (strcmp(mode, "coreclr-absent") == 0 || strcmp(mode, "coreclr-null") == 0 || strcmp(mode, "coreclr-empty") == 0 || strcmp(mode, "coreclr-missing") == 0) {
+        int absent = strcmp(mode, "coreclr-absent") == 0;
+        int missing = strcmp(mode, "coreclr-missing") == 0;
+        const char *keys[] = { absent ? "OTHER" : "APP_PATHS", absent ? "OTHER" : "TRUSTED_PLATFORM_ASSEMBLIES" };
+        const char *vals[] = { absent ? "unchanged" : (strcmp(mode, "coreclr-null") == 0 ? NULL : ""), absent ? "unchanged" : (strcmp(mode, "coreclr-null") == 0 ? NULL : (missing ? "/runtime/Other.dll:/game/Assembly-CSharp.dll" : "")) };
+        void *host = NULL;
+        unsigned int domain = 0;
+        int rc = p_coreclr_init("/fake/BattleTech", "BattleTech", 2, keys, vals, &host, &domain);
+        failures += expect_true(rc == 0, "coreclr_initialize failed");
+        if (!absent) {
+            char expected_app[4096];
+            snprintf(expected_app, sizeof(expected_app), "%s/Mods/ModTek/lib/u7:%s/Mods/ModTek/lib", game_dir, game_dir);
+            failures += expect_streq(p_get_state()->app_paths, expected_app, "APP_PATHS rewrite mismatch");
+        } else {
+            failures += expect_streq(p_get_state()->app_paths, "", "absent APP_PATHS was added");
+        }
+        if (missing) {
+            failures += expect_streq(p_get_state()->tpa, "", "missing allowlisted TPA entry was not filtered");
+        }
     } else if (strcmp(mode, "disabled") == 0) {
         char managed_asm[1024];
         snprintf(managed_asm, sizeof(managed_asm), "%s/Managed/Assembly-CSharp.dll", game_dir);

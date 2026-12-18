@@ -7,6 +7,7 @@ target_assembly=Mods\ModTek\lib\ModTek.Preloader.dll
 # Search override paths left to right, then Unity's original paths, then fallback paths.
 # Keys may be unversioned or prefixed with a Unity major, major.minor, or full version:
 #   override = Mods/ModTek/lib
+#   fallback = Mods/ModTek/fallback
 #   2018.override = Mods/ModTek/lib/u2018, Mods/ModTek/lib
 #   2018.4.override = Mods/ModTek/lib/u2018.4, Mods/ModTek/lib
 #   2018.4.2f1.override = Mods/ModTek/lib/u2018.4.2f1, Mods/ModTek/lib
@@ -14,10 +15,20 @@ target_assembly=Mods\ModTek\lib\ModTek.Preloader.dll
 # Include every required directory, such as shared lib and any runtime-specific dependencies, in each list.
 # An unversioned key also applies if the Unity version cannot be detected.
 # An empty value disables paths for that mode; an absent key falls back to a less-specific key,
-# then to legacy [UnityMono]/[CoreCLR] settings if no [AssemblyPaths] rule matches.
-# Override and fallback are selected independently; the same version prefixes work for either.
-override = Mods/ModTek/lib
-2018.fallback = Mods/ModTek/lib/u2018/facades
+# then to no paths. Override and fallback are selected independently; the same version prefixes work for either.
+
+# Example "BattletechModders ModTek upstream layout (draft/wip reorg branch)":
+# 2018.override = Mods/.modtek/AssembliesShimmed, Mods/.modtek/AssembliesInjected, Mods/ModTek/AssembliesOverride, Mods/ModTek/lib, Mods/ModTek/lib/u2018/preloader-facades
+
+# Example "BattleTech UCU ModTek fork layout":
+# 7000.override = Mods/.modtek/AssembliesShimmed, Mods/.modtek/AssembliesInjected, Mods/ModTek/AssembliesOverride, Mods/ModTek/lib/coreclr10, Mods/ModTek/lib
+#
+# Fallback workaround for a distribution with conflicting DLLs in shared lib:
+# Shared lib should contain only DLLs intended to take precedence over Managed.
+# If a distribution includes DLLs that should use Unity's copies instead, put
+# lib in fallback as a workaround so Managed is searched first.
+# 7000.override = Mods/.modtek/AssembliesShimmed, Mods/.modtek/AssembliesInjected, Mods/ModTek/AssembliesOverride, Mods/ModTek/lib/coreclr10
+# 7000.fallback = Mods/ModTek/lib
 
 [UnityMono]
 debug_enabled=false

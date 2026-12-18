@@ -66,7 +66,7 @@ char *bh_mono_rewrite_assemblies_path_null_sep(
     char list_sep
 );
 
-/* Runs optional Mono soft debugger setup, invokes jit_init_version, then runs Doorstop.Entrypoint.Start. */
+/* Runs optional Mono soft debugger setup, invokes jit_init_version, then runs the fixed entrypoint. */
 bh_mono_domain *bh_mono_on_jit_init(
     const bh_mono_api *api,
     const bh_config *cfg,

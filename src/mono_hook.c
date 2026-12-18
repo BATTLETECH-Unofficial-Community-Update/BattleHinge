@@ -1,4 +1,5 @@
 #include "mono_hook.h"
+#include "config.h"
 #include "log.h"
 
 #include <stdio.h>
@@ -164,7 +165,7 @@ bh_mono_domain *bh_mono_on_jit_init(
             dbg_opt,
             sizeof(dbg_opt),
             "--debugger-agent=transport=dt_socket,server=y,address=%s,suspend=%c",
-            cfg->mono_debug_address[0] ? cfg->mono_debug_address : "127.0.0.1:55555",
+            cfg->mono_debug_address[0] ? cfg->mono_debug_address : BH_DEFAULT_MONO_DEBUG_ADDRESS,
             cfg->mono_debug_suspend ? 'y' : 'n'
         );
         char *argv[1] = { dbg_opt };
@@ -224,30 +225,30 @@ bh_mono_domain *bh_mono_on_jit_init(
     }
 
     bh_mono_image *img = api->assembly_get_image(asm_obj);
-    bh_mono_class *klass = img ? api->class_from_name(img, "Doorstop", "Entrypoint") : NULL;
-    bh_mono_method *method = klass ? api->class_get_method_from_name(klass, "Start", 0) : NULL;
+    bh_mono_class *klass = img ? api->class_from_name(img, BH_ENTRYPOINT_NAMESPACE, BH_ENTRYPOINT_CLASS) : NULL;
+    bh_mono_method *method = klass ? api->class_get_method_from_name(klass, BH_ENTRYPOINT_METHOD, 0) : NULL;
     if (!method) {
-        bh_log("mono: Doorstop.Entrypoint.Start not found in %s", target_abs_path);
+        bh_log("mono: %s not found in %s", BH_ENTRYPOINT_FULL_NAME, target_abs_path);
         return domain;
     }
 
     bh_mono_object *exc = NULL;
-    bh_log("mono: invoking Doorstop.Entrypoint.Start in %s", target_abs_path);
+    bh_log("mono: invoking %s in %s", BH_ENTRYPOINT_FULL_NAME, target_abs_path);
     api->runtime_invoke(method, NULL, NULL, &exc);
     if (exc) {
         if (api->object_to_string && api->string_to_utf8) {
             bh_mono_object *exc2 = NULL;
             bh_mono_string *s = api->object_to_string(exc, &exc2);
             char *utf8 = s ? api->string_to_utf8(s) : NULL;
-            bh_log("mono: Doorstop.Entrypoint.Start threw: %s", utf8 ? utf8 : "<unknown>");
+            bh_log("mono: %s threw: %s", BH_ENTRYPOINT_FULL_NAME, utf8 ? utf8 : "<unknown>");
             if (utf8 && api->mono_free) {
                 api->mono_free(utf8);
             }
         } else {
-            bh_log("mono: Doorstop.Entrypoint.Start threw an unhandled exception");
+            bh_log("mono: %s threw an unhandled exception", BH_ENTRYPOINT_FULL_NAME);
         }
     } else {
-        bh_log("mono: Doorstop.Entrypoint.Start returned");
+        bh_log("mono: %s returned", BH_ENTRYPOINT_FULL_NAME);
     }
 
     return domain;

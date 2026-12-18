@@ -17,23 +17,17 @@ static bh_config g_cfg;
 static char g_exe_path[BH_MAX_PATH];
 static char g_game_dir[BH_MAX_PATH];
 static char g_managed_dir[BH_MAX_PATH];
-static WCHAR g_managed_dir_w[BH_MAX_PATH];
-static size_t g_managed_dir_wlen;
 static char g_target_path[BH_MAX_PATH];
 static char g_target_dir[BH_MAX_PATH];
-static char g_platform_dir[BH_MAX_PATH];
 static char g_target_asm[256];
 static char g_unity_version[64];
 static bh_effective_paths g_paths;
-static int g_search_paths_published;
 
 static FARPROC (WINAPI *g_real_gpa)(HMODULE, LPCSTR);
 
 /* CoreCLR state */
 static bh_coreclr_initialize_fn g_real_coreclr_init;
 static bh_coreclr_create_delegate_fn g_real_coreclr_create_delegate;
-static HANDLE (WINAPI *g_real_cfw)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
-static HMODULE (WINAPI *g_real_llexw)(LPCWSTR, HANDLE, DWORD);
 
 /* Mono state */
 static bh_mono_api g_mono_api;
@@ -124,84 +118,6 @@ static BOOL iat_hook(HMODULE mod, const char *dll, void *target, void *detour)
     return FALSE;
 }
 
-static LPCWSTR maybe_redirect_managed_w(LPCWSTR path, WCHAR *buf, size_t buf_cap, const char *via)
-{
-    if (!path || g_managed_dir_wlen == 0 || _wcsnicmp(path, g_managed_dir_w, g_managed_dir_wlen) != 0) {
-        return path;
-    }
-    char *u8 = to_utf8(path);
-    if (!u8) {
-        return path;
-    }
-    char redir[BH_MAX_PATH];
-    int ok = bh_coreclr_redirect_managed_path(
-        u8,
-        g_managed_dir,
-        g_game_dir,
-        '\\',
-        1,
-        path_exists_utf8,
-        redir,
-        sizeof(redir),
-        via
-    );
-    free(u8);
-    if (!ok) {
-        return path;
-    }
-    int n = MultiByteToWideChar(CP_UTF8, 0, redir, -1, buf, (int)buf_cap);
-    return n > 0 ? buf : path;
-}
-
-static HANDLE WINAPI cfw_detour(
-    LPCWSTR path,
-    DWORD acc,
-    DWORD share,
-    LPSECURITY_ATTRIBUTES sa,
-    DWORD disp,
-    DWORD flags,
-    HANDLE tmpl
-)
-{
-    WCHAR cand[BH_MAX_PATH];
-    return g_real_cfw(maybe_redirect_managed_w(path, cand, BH_MAX_PATH, "CreateFileW"), acc, share, sa, disp, flags, tmpl);
-}
-
-static HMODULE WINAPI llexw_detour(LPCWSTR path, HANDLE file, DWORD flags)
-{
-    WCHAR cand[BH_MAX_PATH];
-    return g_real_llexw(maybe_redirect_managed_w(path, cand, BH_MAX_PATH, "LoadLibraryExW"), file, flags);
-}
-
-static void publish_search_paths(
-    const char *orig_paths,
-    int orig_is_null_sep,
-    const char *override_dirs,
-    const char *fallback_dirs
-)
-{
-    char buf[BH_MAX_PATH_LIST];
-    bh_build_relative_search_paths(
-        g_game_dir,
-        override_dirs,
-        orig_paths,
-        orig_is_null_sep,
-        fallback_dirs,
-        '\\',
-        ';',
-        1,
-        buf,
-        sizeof(buf)
-    );
-    WCHAR *w = to_wide(buf);
-    if (w) {
-        SetEnvironmentVariableW(L"BH_ASSEMBLY_SEARCH_PATHS", w);
-        free(w);
-    }
-    g_search_paths_published = 1;
-    bh_log("BH_ASSEMBLY_SEARCH_PATHS=%s", buf[0] ? buf : "(none)");
-}
-
 static int hooked_coreclr_init(
     const char *exe_path,
     const char *name,
@@ -212,23 +128,42 @@ static int hooked_coreclr_init(
     unsigned int *domain
 )
 {
-    const char **v2 = (const char **)malloc(sizeof(char *) * (size_t)n);
+    const char **v2 = n > 0 && keys && values ? (const char **)malloc(sizeof(char *) * (size_t)n) : NULL;
     if (!v2) {
+        int found_app_paths = 0;
+        int found_tpa = 0;
+        bh_log("coreclr_initialize: APP_PATHS and TRUSTED_PLATFORM_ASSEMBLIES rewrites skipped (no properties, invalid arrays, or allocation failed)");
+        for (int i = 0; keys && values && i < n; i++) {
+            if (keys[i] && strcmp(keys[i], "APP_PATHS") == 0) {
+                found_app_paths = 1;
+                bh_log("coreclr_initialize APP_PATHS: original=[%s] effective=[%s]", values[i] ? values[i] : "(null)", values[i] ? values[i] : "(null)");
+            } else if (keys[i] && strcmp(keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
+                found_tpa = 1;
+                bh_log("coreclr_initialize TRUSTED_PLATFORM_ASSEMBLIES: original=[%s] effective=[%s]", values[i] ? values[i] : "(null)", values[i] ? values[i] : "(null)");
+            }
+        }
+        if (!found_app_paths) {
+            bh_log("coreclr_initialize APP_PATHS: original=(absent) effective=(absent)");
+        }
+        if (!found_tpa) {
+            bh_log("coreclr_initialize TRUSTED_PLATFORM_ASSEMBLIES: original=(absent) effective=(absent)");
+        }
         return g_real_coreclr_init(exe_path, name, n, keys, values, host, domain);
     }
 
     char *alloc_app_paths = NULL;
     char *alloc_tpa = NULL;
-    const char *orig_app_paths = NULL;
+    int found_app_paths = 0;
+    int found_tpa = 0;
 
     for (int i = 0; i < n; i++) {
         v2[i] = values[i];
-        if (strcmp(keys[i], "APP_PATHS") == 0) {
-            orig_app_paths = values[i];
+        if (keys[i] && strcmp(keys[i], "APP_PATHS") == 0) {
+            found_app_paths = 1;
             alloc_app_paths = bh_coreclr_rewrite_app_paths(
                 values[i],
-                g_paths.coreclr_override,
-                g_paths.coreclr_fallback,
+                g_paths.override_paths,
+                g_paths.fallback_paths,
                 g_target_dir,
                 ';',
                 1
@@ -236,28 +171,27 @@ static int hooked_coreclr_init(
             if (alloc_app_paths) {
                 v2[i] = alloc_app_paths;
             }
-        } else if (strcmp(keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
-            alloc_tpa = bh_coreclr_rewrite_tpa(
-                values[i],
-                g_managed_dir,
-                g_paths.coreclr_override,
-                '\\',
-                ';',
-                1,
-                path_exists_utf8
-            );
-            if (alloc_tpa) {
-                v2[i] = alloc_tpa;
+            bh_log("coreclr_initialize APP_PATHS: original=[%s] effective=[%s]", values[i] ? values[i] : "(null)", v2[i] ? v2[i] : "(null)");
+        } else if (keys[i] && strcmp(keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
+            found_tpa = 1;
+            if (!alloc_tpa) {
+                static const char *const allowlist[] = BH_CORECLR_TPA_ALLOWLIST;
+                alloc_tpa = bh_coreclr_filter_tpa(values[i], allowlist, sizeof(allowlist) / sizeof(allowlist[0]), '\\', ';', 1);
+                if (alloc_tpa) {
+                    v2[i] = alloc_tpa;
+                }
+            } else {
+                bh_log("coreclr_initialize: duplicate TRUSTED_PLATFORM_ASSEMBLIES; preserving original");
             }
+            bh_log("coreclr_initialize TRUSTED_PLATFORM_ASSEMBLIES: original=[%s] effective=[%s]", values[i] ? values[i] : "(null)", v2[i] ? v2[i] : "(null)");
         }
     }
-
-    publish_search_paths(
-        (orig_app_paths && orig_app_paths[0]) ? orig_app_paths : g_managed_dir,
-        0,
-        g_paths.coreclr_override,
-        g_paths.coreclr_fallback
-    );
+    if (!found_app_paths) {
+        bh_log("coreclr_initialize APP_PATHS: original=(absent) effective=(absent)");
+    }
+    if (!found_tpa) {
+        bh_log("coreclr_initialize TRUSTED_PLATFORM_ASSEMBLIES: original=(absent) effective=(absent)");
+    }
 
     int rc = g_real_coreclr_init(exe_path, name, n, keys, v2, host, domain);
     free(alloc_app_paths);
@@ -267,8 +201,15 @@ static int hooked_coreclr_init(
     bh_log("coreclr_initialize rc=0x%08x", rc);
     if (rc >= 0 && g_real_coreclr_create_delegate) {
         void (*start)(void) = NULL;
-        int rc2 = g_real_coreclr_create_delegate(*host, *domain, g_target_asm, "Doorstop.Entrypoint", "Start", (void **)&start);
-        bh_log("%s Doorstop.Entrypoint.Start: create_delegate rc=0x%08x", g_target_asm, rc2);
+        int rc2 = g_real_coreclr_create_delegate(
+            *host,
+            *domain,
+            g_target_asm,
+            BH_ENTRYPOINT_TYPE,
+            BH_ENTRYPOINT_METHOD,
+            (void **)&start
+        );
+        bh_log("%s %s: create_delegate rc=0x%08x", g_target_asm, BH_ENTRYPOINT_FULL_NAME, rc2);
         if (rc2 >= 0 && start) {
             start();
             bh_log("coreclr: entry point returned");
@@ -279,13 +220,12 @@ static int hooked_coreclr_init(
 
 static void hooked_mono_set_assemblies_path(const char *path)
 {
-    publish_search_paths(path, 0, g_paths.mono_override, g_paths.mono_fallback);
-    char *combined = bh_mono_rewrite_assemblies_path(path, g_paths.mono_override, g_paths.mono_fallback, ';');
+    char *combined = bh_mono_rewrite_assemblies_path(path, g_paths.override_paths, g_paths.fallback_paths, ';');
     if (combined) {
         bh_log(
             "mono_set_assemblies_path: override=%s fallback=%s",
-            g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
-            g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)"
+            g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
+            g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)"
         );
         g_mono_api.set_assemblies_path(combined);
         free(combined);
@@ -296,13 +236,12 @@ static void hooked_mono_set_assemblies_path(const char *path)
 
 static void hooked_mono_set_assemblies_path_null_sep(const char *path)
 {
-    publish_search_paths(path, 1, g_paths.mono_override, g_paths.mono_fallback);
-    char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_paths.mono_override, g_paths.mono_fallback, ';');
+    char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_paths.override_paths, g_paths.fallback_paths, ';');
     if (combined) {
         bh_log(
             "mono_set_assemblies_path_null_separated: override=%s fallback=%s",
-            g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
-            g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)"
+            g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
+            g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)"
         );
         g_mono_api.set_assemblies_path_null_sep(combined);
         free(combined);
@@ -313,9 +252,6 @@ static void hooked_mono_set_assemblies_path_null_sep(const char *path)
 
 static bh_mono_domain *hooked_mono_jit_init_version(const char *root_domain_name, const char *runtime_version)
 {
-    if (!g_search_paths_published) {
-        publish_search_paths(g_managed_dir, 0, g_paths.mono_override, g_paths.mono_fallback);
-    }
     return bh_mono_on_jit_init(&g_mono_api, &g_cfg, g_target_path, g_exe_path, root_domain_name, runtime_version);
 }
 
@@ -329,11 +265,7 @@ static FARPROC WINAPI gpa_detour(HMODULE mod, LPCSTR name)
     if (strcmp(name, "coreclr_initialize") == 0) {
         g_real_coreclr_init = (bh_coreclr_initialize_fn)p;
         g_real_coreclr_create_delegate = (bh_coreclr_create_delegate_fn)g_real_gpa(mod, "coreclr_create_delegate");
-        g_real_cfw = CreateFileW;
-        g_real_llexw = LoadLibraryExW;
-        BOOL fh = iat_hook(mod, "KERNEL32.dll", (void *)CreateFileW, (void *)cfw_detour);
-        BOOL lh = iat_hook(mod, "KERNEL32.dll", (void *)LoadLibraryExW, (void *)llexw_detour);
-        bh_log("coreclr_initialize wrapped (override=%s fallback=%s); coreclr hooks CreateFileW=%d LoadLibraryExW=%d", g_paths.coreclr_override[0] ? g_paths.coreclr_override : "(none)", g_paths.coreclr_fallback[0] ? g_paths.coreclr_fallback : "(none)", fh, lh);
+        bh_log("coreclr_initialize wrapped (override=%s fallback=%s)", g_paths.override_paths[0] ? g_paths.override_paths : "(none)", g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)");
         return (FARPROC)hooked_coreclr_init;
     }
 
@@ -400,14 +332,6 @@ static void compute_target_paths(void)
             *dot = '\0';
         }
     }
-    bh_coreclr_resolve_platform_dir(
-        g_target_dir,
-        g_cfg.coreclr_platform_subdir,
-        '\\',
-        dir_exists_utf8,
-        g_platform_dir,
-        sizeof(g_platform_dir)
-    );
 }
 
 static int detect_unity_version_win(const WCHAR *path_w, char *out, size_t out_cap)
@@ -440,11 +364,8 @@ static void resolve_win_assembly_paths(HMODULE up, const WCHAR *exe_w)
         &g_cfg,
         g_unity_version,
         g_game_dir,
-        g_platform_dir,
-        g_target_dir,
         '\\',
         ';',
-        1,
         NULL,
         &g_paths
     );
@@ -452,10 +373,10 @@ static void resolve_win_assembly_paths(HMODULE up, const WCHAR *exe_w)
     bh_log(
         "unity version=%s; assembly override=[%s] fallback=[%s] (src=%s/%s)",
         g_unity_version[0] ? g_unity_version : "(unknown)",
-        g_paths.mono_override[0] ? g_paths.mono_override : "(none)",
-        g_paths.mono_fallback[0] ? g_paths.mono_fallback : "(none)",
-        g_paths.override_from_assembly_paths ? "AssemblyPaths" : "legacy",
-        g_paths.fallback_from_assembly_paths ? "AssemblyPaths" : "legacy"
+        g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
+        g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)",
+        g_paths.override_from_assembly_paths ? "AssemblyPaths" : "none",
+        g_paths.fallback_from_assembly_paths ? "AssemblyPaths" : "none"
     );
 }
 
@@ -493,19 +414,20 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
     bh_join_path(ini_u8, sizeof(ini_u8), g_game_dir, BH_CONFIG_FILENAME, '\\');
     bh_config_load(ini_u8, &g_cfg);
 
-    bh_join_path(g_managed_dir, sizeof(g_managed_dir), g_game_dir, "Managed\\", '\\');
-    if (!dir_exists_utf8(g_managed_dir)) {
-        char bt_managed[BH_MAX_PATH];
-        bh_join_path(bt_managed, sizeof(bt_managed), g_game_dir, "BattleTech_Data\\Managed\\", '\\');
-        if (dir_exists_utf8(bt_managed)) {
-            snprintf(g_managed_dir, sizeof(g_managed_dir), "%s", bt_managed);
-        }
-    }
-    MultiByteToWideChar(CP_UTF8, 0, g_managed_dir, -1, g_managed_dir_w, BH_MAX_PATH);
-    g_managed_dir_wlen = wcslen(g_managed_dir_w);
-
+    bh_select_managed_dir(
+        g_game_dir,
+        '\\',
+        dir_exists_utf8,
+        g_managed_dir,
+        sizeof(g_managed_dir)
+    );
     if (!g_cfg.enabled) {
         bh_log("mods off: %s enabled=false", BH_CONFIG_FILENAME);
+        return TRUE;
+    }
+
+    if (!g_cfg.target_assembly[0]) {
+        bh_log("no target_assembly configured in %s: nothing to load", BH_CONFIG_FILENAME);
         return TRUE;
     }
 
