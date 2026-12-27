@@ -137,7 +137,6 @@ static int hooked_coreclr_init(
         return g_real_coreclr_init(exe_path, name, n, keys, values, host, domain);
     }
 
-    char *alloc_app_paths = NULL;
     char *alloc_tpa = NULL;
     int found_app_paths = 0;
     int found_tpa = 0;
@@ -146,10 +145,7 @@ static int hooked_coreclr_init(
         v2[i] = values[i];
         if (keys[i] && strcmp(keys[i], "APP_PATHS") == 0) {
             found_app_paths = 1;
-            alloc_app_paths = (char *)calloc(1, 1);
-            if (alloc_app_paths) {
-                v2[i] = alloc_app_paths;
-            }
+            v2[i] = "";
             bh_log("coreclr_initialize APP_PATHS: original=[%s] effective=[%s]", values[i] ? values[i] : "(null)", v2[i] ? v2[i] : "(null)");
         } else if (keys[i] && strcmp(keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
             found_tpa = 1;
@@ -179,7 +175,6 @@ static int hooked_coreclr_init(
     }
 
     int rc = g_real_coreclr_init(exe_path, name, n, keys, v2, host, domain);
-    free(alloc_app_paths);
     free(alloc_tpa);
     free((void *)v2);
 

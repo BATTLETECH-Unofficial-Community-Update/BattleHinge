@@ -97,6 +97,7 @@ char *bh_coreclr_build_tpa(
     }
     out[0] = '\0';
     size_t used = 0;
+    size_t matched_count = 0;
     const char *p = orig_tpa;
     while (*p) {
         const char *sep = strchr(p, list_sep);
@@ -108,6 +109,7 @@ char *bh_coreclr_build_tpa(
             }
         }
         if (tpa_entry_allowed(file, len - (size_t)(file - p), allowlist_csv, case_insensitive)) {
+            matched_count++;
             if (used) {
                 out[used++] = list_sep;
             }
@@ -117,6 +119,9 @@ char *bh_coreclr_build_tpa(
         p = sep ? sep + 1 : p + len;
     }
     out[used] = '\0';
+    if (matched_count == 0 && orig_tpa[0]) {
+        bh_log("coreclr TPA: no allowlisted entries found; filtered list is empty");
+    }
     if (target_abs_path && target_abs_path[0]
         && !path_list_contains(out, target_abs_path, list_sep, case_insensitive)) {
         if (used) {
@@ -126,8 +131,5 @@ char *bh_coreclr_build_tpa(
         used += target_len;
     }
     out[used] = '\0';
-    if (!used && orig_tpa[0] && (!target_abs_path || !target_abs_path[0])) {
-        bh_log("coreclr TPA: no allowlisted entries found; filtered list is empty");
-    }
     return out;
 }

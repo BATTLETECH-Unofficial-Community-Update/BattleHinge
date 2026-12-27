@@ -329,7 +329,6 @@ static int bh_hooked_coreclr_initialize(
         return g_real_coreclr_init(exe_path, app_domain_friendly_name, property_count, property_keys, property_values, host_handle, domain_id);
     }
 
-    char *alloc_app_paths = NULL;
     char *alloc_tpa = NULL;
     int found_app_paths = 0;
     int found_tpa = 0;
@@ -337,10 +336,7 @@ static int bh_hooked_coreclr_initialize(
         v2[i] = property_values[i];
         if (property_keys[i] && strcmp(property_keys[i], "APP_PATHS") == 0) {
             found_app_paths = 1;
-            alloc_app_paths = (char *)calloc(1, 1);
-            if (alloc_app_paths) {
-                v2[i] = alloc_app_paths;
-            }
+            v2[i] = "";
             bh_log("posix coreclr_initialize APP_PATHS: original=[%s] effective=[%s]", property_values[i] ? property_values[i] : "(null)", v2[i] ? v2[i] : "(null)");
         } else if (property_keys[i] && strcmp(property_keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
             found_tpa = 1;
@@ -370,7 +366,6 @@ static int bh_hooked_coreclr_initialize(
     }
 
     int rc = g_real_coreclr_init(exe_path, app_domain_friendly_name, property_count, property_keys, v2, host_handle, domain_id);
-    free(alloc_app_paths);
     free(alloc_tpa);
     free((void *)v2);
 

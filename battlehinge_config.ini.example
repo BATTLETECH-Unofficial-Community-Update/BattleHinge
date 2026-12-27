@@ -2,7 +2,7 @@
 enabled=true
 
 # The assembly containing the Doorstop.Entrypoint.Start method to call.
-# The parent dir of the dll will be added as Mono search dir. TODO introduce explicit search dir (avoid implcit)
+# Its directory is used as the single bootstrap lib directory.
 target_assembly=Mods\ModTek\lib\ModTek.Preloader.dll
 
 [UnityMono]
