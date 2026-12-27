@@ -22,17 +22,14 @@ typedef int (*bh_coreclr_create_delegate_fn)(
     void **delegate_out
 );
 
-/* Rewrites APP_PATHS to [override_dirs,] orig_app_paths [, fallback_dirs] [, target_dir if not already present]. Caller frees returned string. */
-char *bh_coreclr_rewrite_app_paths(
-    const char *orig_app_paths,
-    const char *override_dirs,
-    const char *fallback_dirs,
-    const char *target_dir,
+/* Builds a bootstrap TPA: allowlisted framework entries from orig_tpa plus target_abs_path. Caller frees the result. */
+char *bh_coreclr_build_tpa(
+    const char *orig_tpa,
+    const char *allowlist_csv,
+    const char *target_abs_path,
+    char path_sep,
     char list_sep,
     int case_insensitive
 );
-
-/* Filters by exact basename; NULL input or allocation failure returns NULL. Caller frees the result. */
-char *bh_coreclr_filter_tpa(const char *orig_tpa, const char *const *allowlist, size_t allowlist_count, char path_sep, char list_sep, int case_insensitive);
 
 #endif

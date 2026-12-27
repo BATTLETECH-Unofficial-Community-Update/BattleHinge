@@ -1,6 +1,6 @@
 /*
  * Starts a real CoreCLR the way a Unity player does (dlopen, then coreclr_initialize through dlsym, with an explicit
- * TRUSTED_PLATFORM_ASSEMBLIES list), then reports which copy of Assembly-CSharp the runtime loaded.
+ * TRUSTED_PLATFORM_ASSEMBLIES list), then checks that BattleHinge loaded its target assembly.
  *
  * usage: host <runtime dir> <libcoreclr path> <managed dir>
  */
@@ -42,7 +42,6 @@ int main(int argc, char **argv)
         }
     }
     closedir(dir);
-    append_tpa(argv[3], "Assembly-CSharp.dll");
 
     void *runtime = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
     if (!runtime) {
@@ -86,6 +85,6 @@ int main(int argc, char **argv)
     }
 
     int seen = which.fn();
-    printf("loaded=%s\n", seen == 1 ? "ORIG" : seen == 2 ? "SHIMMED" : "UNKNOWN");
+    printf("loaded=%d\n", seen);
     return 0;
 }

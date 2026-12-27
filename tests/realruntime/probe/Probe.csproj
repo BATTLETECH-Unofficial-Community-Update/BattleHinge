@@ -7,8 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="$(RuntimeDir)/*.dll" />
-    <Reference Include="Assembly-CSharp">
-      <HintPath>$(GameAssembly)</HintPath>
-    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../dependency/Dependency.csproj" />
   </ItemGroup>
 </Project>

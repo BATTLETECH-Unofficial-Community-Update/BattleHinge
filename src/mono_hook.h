@@ -50,19 +50,17 @@ typedef struct bh_mono_api {
     bh_mono_free_fn mono_free;
 } bh_mono_api;
 
-/* Returns heap-allocated combined path ([override + sep +] unity_path [+ sep + fallback]), or NULL if both are empty. */
+/* Returns heap-allocated [lib_abs_dir + sep +] unity_path, or NULL if lib is empty. */
 char *bh_mono_rewrite_assemblies_path(
     const char *unity_path,
-    const char *override_abs_dir,
-    const char *fallback_abs_dir,
+    const char *lib_abs_dir,
     char list_sep
 );
 
-/* Returns heap-allocated double-null-terminated multi-string ([override entries,] unity_null_sep entries [, fallback entries]), or NULL if both are empty. */
+/* Returns heap-allocated double-null-terminated [lib_abs_dir,] unity_null_sep entries, or NULL if lib is empty. */
 char *bh_mono_rewrite_assemblies_path_null_sep(
     const char *unity_null_sep,
-    const char *override_abs_list,
-    const char *fallback_abs_list,
+    const char *lib_abs_dir,
     char list_sep
 );
 

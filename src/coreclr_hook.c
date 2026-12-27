@@ -2,6 +2,7 @@
 #include "config.h"
 #include "log.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,70 +41,61 @@ static int path_list_contains(const char *list, const char *needle, char list_se
     return 0;
 }
 
-static void append_list_segment(char *out, size_t *used, const char *seg, char list_sep)
+static int tpa_entry_allowed(const char *file, size_t file_len, const char *allowlist_csv, int case_insensitive)
 {
-    if (!seg || !seg[0]) {
-        return;
+    if (!file_len || !allowlist_csv || !allowlist_csv[0]) {
+        return 0;
     }
-    if (*used > 0) {
-        out[(*used)++] = list_sep;
+    const char *p = allowlist_csv;
+    while (*p) {
+        const char *comma = strchr(p, ',');
+        const char *start = p;
+        const char *end = comma ? comma : p + strlen(p);
+        while (start < end && isspace((unsigned char)*start)) {
+            start++;
+        }
+        while (end > start && isspace((unsigned char)end[-1])) {
+            end--;
+        }
+        size_t name_len = (size_t)(end - start);
+        if (name_len > 0) {
+            int wildcard = start[name_len - 1] == '*';
+            size_t match_len = wildcard ? name_len - 1 : name_len;
+            int matched = wildcard ? file_len >= match_len : file_len == match_len;
+            if (matched) {
+                matched = case_insensitive
+                    ? bh_strncasecmp(file, start, match_len) == 0
+                    : strncmp(file, start, match_len) == 0;
+            }
+            if (matched) {
+                return 1;
+            }
+        }
+        p = comma ? comma + 1 : end;
     }
-    size_t slen = strlen(seg);
-    memcpy(out + *used, seg, slen);
-    *used += slen;
+    return 0;
 }
 
-char *bh_coreclr_rewrite_app_paths(
-    const char *orig_app_paths,
-    const char *override_dirs,
-    const char *fallback_dirs,
-    const char *target_dir,
+char *bh_coreclr_build_tpa(
+    const char *orig_tpa,
+    const char *allowlist_csv,
+    const char *target_abs_path,
+    char path_sep,
     char list_sep,
     int case_insensitive
 )
-{
-    const char *ovr = (override_dirs && override_dirs[0]) ? override_dirs : NULL;
-    const char *base = (orig_app_paths && orig_app_paths[0]) ? orig_app_paths : NULL;
-    const char *fb = (fallback_dirs && fallback_dirs[0]) ? fallback_dirs : NULL;
-    const char *targ = NULL;
-
-    if (target_dir && target_dir[0]
-        && !path_list_contains(ovr, target_dir, list_sep, case_insensitive)
-        && !path_list_contains(base, target_dir, list_sep, case_insensitive)
-        && !path_list_contains(fb, target_dir, list_sep, case_insensitive)) {
-        targ = target_dir;
-    }
-
-    size_t cap = (ovr ? strlen(ovr) + 1 : 0)
-               + (base ? strlen(base) + 1 : 0)
-               + (fb ? strlen(fb) + 1 : 0)
-               + (targ ? strlen(targ) + 1 : 0)
-               + 4;
-    char *out = (char *)malloc(cap);
-    if (!out) {
-        return NULL;
-    }
-
-    size_t used = 0;
-    append_list_segment(out, &used, ovr, list_sep);
-    append_list_segment(out, &used, base, list_sep);
-    append_list_segment(out, &used, fb, list_sep);
-    append_list_segment(out, &used, targ, list_sep);
-    out[used] = '\0';
-    return out;
-}
-
-char *bh_coreclr_filter_tpa(const char *orig_tpa, const char *const *allowlist, size_t allowlist_count, char path_sep, char list_sep, int case_insensitive)
 {
     if (!orig_tpa) {
         bh_log("coreclr TPA: null value; preserving original");
         return NULL;
     }
-    char *out = (char *)malloc(strlen(orig_tpa) + 1);
+    size_t target_len = target_abs_path ? strlen(target_abs_path) : 0;
+    char *out = (char *)malloc(strlen(orig_tpa) + target_len + 2);
     if (!out) {
         bh_log("coreclr TPA: allocation failed; preserving original");
         return NULL;
     }
+    out[0] = '\0';
     size_t used = 0;
     const char *p = orig_tpa;
     while (*p) {
@@ -115,23 +107,26 @@ char *bh_coreclr_filter_tpa(const char *orig_tpa, const char *const *allowlist, 
                 file = p + i + 1;
             }
         }
-        size_t file_len = len - (size_t)(file - p);
-        for (size_t i = 0; allowlist && i < allowlist_count; i++) {
-            const char *name = allowlist[i];
-            if (name && file_len && strlen(name) == file_len
-                && (case_insensitive ? bh_strncasecmp(file, name, file_len) == 0 : strncmp(file, name, file_len) == 0)) {
-                if (used) {
-                    out[used++] = list_sep;
-                }
-                memcpy(out + used, p, len);
-                used += len;
-                break;
+        if (tpa_entry_allowed(file, len - (size_t)(file - p), allowlist_csv, case_insensitive)) {
+            if (used) {
+                out[used++] = list_sep;
             }
+            memcpy(out + used, p, len);
+            used += len;
         }
         p = sep ? sep + 1 : p + len;
     }
     out[used] = '\0';
-    if (!used && orig_tpa[0]) {
+    if (target_abs_path && target_abs_path[0]
+        && !path_list_contains(out, target_abs_path, list_sep, case_insensitive)) {
+        if (used) {
+            out[used++] = list_sep;
+        }
+        memcpy(out + used, target_abs_path, target_len);
+        used += target_len;
+    }
+    out[used] = '\0';
+    if (!used && orig_tpa[0] && (!target_abs_path || !target_abs_path[0])) {
         bh_log("coreclr TPA: no allowlisted entries found; filtered list is empty");
     }
     return out;

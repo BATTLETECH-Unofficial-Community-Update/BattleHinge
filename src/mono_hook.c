@@ -33,63 +33,28 @@ static void derive_app_base_dir(const char *app_path, char *base_dir, size_t cap
     *slash = '\0';
 }
 
-static void append_list_entries_null_sep(char *out, size_t *used, const char *abs_list, char list_sep)
-{
-    if (!abs_list || !abs_list[0]) {
-        return;
-    }
-    const char *seg = abs_list;
-    while (*seg) {
-        const char *sep = strchr(seg, list_sep);
-        size_t slen = sep ? (size_t)(sep - seg) : strlen(seg);
-        if (slen > 0) {
-            memcpy(out + *used, seg, slen);
-            *used += slen;
-            out[(*used)++] = '\0';
-        }
-        seg = sep ? sep + 1 : seg + slen;
-    }
-}
-
 char *bh_mono_rewrite_assemblies_path(
     const char *unity_path,
-    const char *override_abs_dir,
-    const char *fallback_abs_dir,
+    const char *lib_abs_dir,
     char list_sep
 )
 {
-    int has_override = override_abs_dir && override_abs_dir[0];
-    int has_fallback = fallback_abs_dir && fallback_abs_dir[0];
-    if (!has_override && !has_fallback) {
+    if (!lib_abs_dir || !lib_abs_dir[0]) {
         return NULL;
     }
     const char *base = unity_path ? unity_path : "";
-    size_t olen = has_override ? strlen(override_abs_dir) : 0;
+    size_t llen = strlen(lib_abs_dir);
     size_t blen = strlen(base);
-    size_t flen = has_fallback ? strlen(fallback_abs_dir) : 0;
-    size_t cap = olen + blen + flen + 4;
-    char *out = (char *)malloc(cap);
+    char *out = (char *)malloc(llen + (blen ? 1 : 0) + blen + 1);
     if (!out) {
         return NULL;
     }
-    size_t used = 0;
-    if (has_override) {
-        memcpy(out + used, override_abs_dir, olen);
-        used += olen;
-    }
+    memcpy(out, lib_abs_dir, llen);
+    size_t used = llen;
     if (blen > 0) {
-        if (used > 0) {
-            out[used++] = list_sep;
-        }
+        out[used++] = list_sep;
         memcpy(out + used, base, blen);
         used += blen;
-    }
-    if (has_fallback) {
-        if (used > 0) {
-            out[used++] = list_sep;
-        }
-        memcpy(out + used, fallback_abs_dir, flen);
-        used += flen;
     }
     out[used] = '\0';
     return out;
@@ -97,17 +62,15 @@ char *bh_mono_rewrite_assemblies_path(
 
 char *bh_mono_rewrite_assemblies_path_null_sep(
     const char *unity_null_sep,
-    const char *override_abs_list,
-    const char *fallback_abs_list,
+    const char *lib_abs_dir,
     char list_sep
 )
 {
-    size_t olen = override_abs_list ? strlen(override_abs_list) : 0;
-    size_t flen = fallback_abs_list ? strlen(fallback_abs_list) : 0;
-    if (olen == 0 && flen == 0) {
+    (void)list_sep;
+    if (!lib_abs_dir || !lib_abs_dir[0]) {
         return NULL;
     }
-
+    size_t llen = strlen(lib_abs_dir);
     size_t ulen = 0;
     if (unity_null_sep) {
         const char *p = unity_null_sep;
@@ -116,32 +79,15 @@ char *bh_mono_rewrite_assemblies_path_null_sep(
         }
         ulen = (size_t)(p - unity_null_sep);
     }
-
-    size_t cap = olen + 1 + ulen + flen + 1 + 2;
-    char *out = (char *)malloc(cap);
+    char *out = (char *)malloc(llen + 1 + ulen + 1);
     if (!out) {
         return NULL;
     }
-
-    size_t used = 0;
-    append_list_entries_null_sep(out, &used, override_abs_list, list_sep);
-    size_t override_bytes = used;
-
+    memcpy(out, lib_abs_dir, llen + 1);
     if (ulen > 0) {
-        memcpy(out + used, unity_null_sep, ulen);
-        used += ulen;
+        memcpy(out + llen + 1, unity_null_sep, ulen);
     }
-
-    size_t before_fallback = used;
-    append_list_entries_null_sep(out, &used, fallback_abs_list, list_sep);
-    size_t fallback_bytes = used - before_fallback;
-
-    if (override_bytes == 0 && fallback_bytes == 0) {
-        free(out);
-        return NULL;
-    }
-
-    out[used++] = '\0';
+    out[llen + 1 + ulen] = '\0';
     return out;
 }
 
