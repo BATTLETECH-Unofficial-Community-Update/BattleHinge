@@ -41,12 +41,9 @@ static int g_active;
 
 static char g_exe_path[BH_MAX_PATH];
 static char g_game_dir[BH_MAX_PATH];
-static char g_managed_dir[BH_MAX_PATH];
 static char g_target_path[BH_MAX_PATH];
 static char g_target_dir[BH_MAX_PATH];
 static char g_target_asm[256];
-static char g_unity_version[64];
-static bh_effective_paths g_paths;
 
 static bh_mono_api g_mono_api;
 static bh_coreclr_initialize_fn g_real_coreclr_init;
@@ -96,12 +93,6 @@ static int posix_path_exists(const char *path)
     return stat(path, &st) == 0;
 }
 
-static int posix_dir_exists(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
 static void resolve_game_dir(void)
 {
     char exe[BH_MAX_PATH] = "";
@@ -132,129 +123,6 @@ static void resolve_game_dir(void)
     }
 #endif
     snprintf(g_game_dir, sizeof(g_game_dir), "%s", exe[0] ? exe : ".");
-}
-
-static void trim_trailing_slashes(char *path)
-{
-    size_t len = strlen(path);
-    while (len > 1 && path[len - 1] == '/') {
-        path[--len] = '\0';
-    }
-}
-
-static void resolve_posix_path(const char *raw, char *out, size_t out_cap)
-{
-    bh_join_path(out, out_cap, g_game_dir, raw, '/');
-    trim_trailing_slashes(out);
-#ifdef __APPLE__
-    if (!posix_dir_exists(out)) {
-        const char *res_suffix = "/Contents/Resources";
-        size_t g_len = strlen(g_game_dir);
-        size_t s_len = strlen(res_suffix);
-        if (g_len > s_len && strcmp(g_game_dir + g_len - s_len, res_suffix) == 0) {
-            /* Strip /<AppName>.app/Contents/Resources so legacy Doorstop #67 paths still resolve. */
-            char app_parent[BH_MAX_PATH];
-            size_t prefix_len = g_len - s_len;
-            snprintf(app_parent, sizeof(app_parent), "%.*s", (int)prefix_len, g_game_dir);
-            char *slash = strrchr(app_parent, '/');
-            if (slash) {
-                *slash = '\0';
-                char candidate[BH_MAX_PATH];
-                bh_join_path(candidate, sizeof(candidate), app_parent, raw, '/');
-                trim_trailing_slashes(candidate);
-                if (posix_dir_exists(candidate)) {
-                    snprintf(out, out_cap, "%s", candidate);
-                }
-            }
-        }
-    }
-#endif
-}
-
-#ifdef __APPLE__
-static int try_macos_framework_dylib(const char *base, size_t prefix_len)
-{
-    char contents_dir[BH_MAX_PATH];
-    char cand[BH_MAX_PATH];
-    if (prefix_len >= sizeof(contents_dir)) {
-        return 0;
-    }
-    memcpy(contents_dir, base, prefix_len);
-    contents_dir[prefix_len] = '\0';
-    bh_join_path(cand, sizeof(cand), contents_dir, "Frameworks/UnityPlayer.dylib", '/');
-    return bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version));
-}
-#endif
-
-static void detect_posix_unity_version(void)
-{
-    char cand[BH_MAX_PATH];
-    g_unity_version[0] = '\0';
-
-#ifdef __APPLE__
-    bh_join_path(cand, sizeof(cand), g_game_dir, "UnityPlayer.dylib", '/');
-    if (bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version))) {
-        return;
-    }
-    const char *res_suffix = "/Contents/Resources";
-    size_t g_len = strlen(g_game_dir);
-    size_t r_len = strlen(res_suffix);
-    if (g_len > r_len && strcmp(g_game_dir + g_len - r_len, res_suffix) == 0
-        && try_macos_framework_dylib(g_game_dir, g_len - strlen("/Resources"))) {
-        return;
-    }
-    if (g_exe_path[0]) {
-        const char *macos = strstr(g_exe_path, "/Contents/MacOS/");
-        if (macos && try_macos_framework_dylib(g_exe_path, (size_t)(macos - g_exe_path) + strlen("/Contents"))) {
-            return;
-        }
-    }
-#else
-    bh_join_path(cand, sizeof(cand), g_game_dir, "UnityPlayer.so", '/');
-    if (bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version))) {
-        return;
-    }
-    if (g_exe_path[0]) {
-        char exe_dir[BH_MAX_PATH];
-        snprintf(exe_dir, sizeof(exe_dir), "%s", g_exe_path);
-        char *slash = strrchr(exe_dir, '/');
-        if (slash) {
-            *slash = '\0';
-            bh_join_path(cand, sizeof(cand), exe_dir, "UnityPlayer.so", '/');
-            if (bh_detect_unity_version_file(cand, g_unity_version, sizeof(g_unity_version))) {
-                return;
-            }
-        }
-    }
-#endif
-
-    if (g_exe_path[0]) {
-        bh_detect_unity_version_file(g_exe_path, g_unity_version, sizeof(g_unity_version));
-    }
-}
-
-static void resolve_posix_assembly_paths(void)
-{
-    detect_posix_unity_version();
-
-    bh_resolve_effective_paths(
-        &g_cfg,
-        g_unity_version,
-        g_game_dir,
-        '/',
-        ':',
-        resolve_posix_path,
-        &g_paths
-    );
-
-    bh_log(
-        "posix unity version=%s; assembly override=[%s] fallback=[%s] (src=%s/%s)",
-        g_unity_version[0] ? g_unity_version : "(unknown)",
-        g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
-        g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)",
-        g_paths.override_from_assembly_paths ? "AssemblyPaths" : "none",
-        g_paths.fallback_from_assembly_paths ? "AssemblyPaths" : "none"
-    );
 }
 
 __attribute__((constructor))
@@ -306,17 +174,8 @@ static void bh_posix_init(void)
         }
     }
 
-    resolve_posix_assembly_paths();
-
-    bh_select_managed_dir(
-        g_game_dir,
-        '/',
-        posix_dir_exists,
-        g_managed_dir,
-        sizeof(g_managed_dir)
-    );
     g_active = 1;
-    bh_log("posix active: game=%s target=%s managed=%s", g_game_dir, g_target_path, g_managed_dir);
+    bh_log("posix active: game=%s target=%s lib=%s", g_game_dir, g_target_path, g_target_dir);
     g_in_init = 0;
 }
 
@@ -380,13 +239,9 @@ static void bh_hooked_mono_set_assemblies_path(const char *path)
         return;
     }
     if (g_active) {
-        char *combined = bh_mono_rewrite_assemblies_path(path, g_paths.override_paths, g_paths.fallback_paths, ':');
+        char *combined = bh_mono_rewrite_assemblies_path(path, g_target_dir, ':');
         if (combined) {
-            bh_log(
-                "posix mono_set_assemblies_path: override=%s fallback=%s",
-                g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
-                g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)"
-            );
+            bh_log("posix mono_set_assemblies_path: lib=%s", g_target_dir);
             g_mono_api.set_assemblies_path(combined);
             free(combined);
             return;
@@ -405,13 +260,9 @@ static void bh_hooked_mono_set_assemblies_path_null_sep(const char *path)
         return;
     }
     if (g_active) {
-        char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_paths.override_paths, g_paths.fallback_paths, ':');
+        char *combined = bh_mono_rewrite_assemblies_path_null_sep(path, g_target_dir, ':');
         if (combined) {
-            bh_log(
-                "posix mono_set_assemblies_path_null_separated: override=%s fallback=%s",
-                g_paths.override_paths[0] ? g_paths.override_paths : "(none)",
-                g_paths.fallback_paths[0] ? g_paths.fallback_paths : "(none)"
-            );
+            bh_log("posix mono_set_assemblies_path_null_separated: lib=%s", g_target_dir);
             g_mono_api.set_assemblies_path_null_sep(combined);
             free(combined);
             return;
@@ -478,7 +329,6 @@ static int bh_hooked_coreclr_initialize(
         return g_real_coreclr_init(exe_path, app_domain_friendly_name, property_count, property_keys, property_values, host_handle, domain_id);
     }
 
-    char *alloc_app_paths = NULL;
     char *alloc_tpa = NULL;
     int found_app_paths = 0;
     int found_tpa = 0;
@@ -486,23 +336,19 @@ static int bh_hooked_coreclr_initialize(
         v2[i] = property_values[i];
         if (property_keys[i] && strcmp(property_keys[i], "APP_PATHS") == 0) {
             found_app_paths = 1;
-            alloc_app_paths = bh_coreclr_rewrite_app_paths(
-                property_values[i],
-                g_paths.override_paths,
-                g_paths.fallback_paths,
-                g_target_dir,
-                ':',
-                BH_CASE_INSENSITIVE_PATHS
-            );
-            if (alloc_app_paths) {
-                v2[i] = alloc_app_paths;
-            }
+            v2[i] = "";
             bh_log("posix coreclr_initialize APP_PATHS: original=[%s] effective=[%s]", property_values[i] ? property_values[i] : "(null)", v2[i] ? v2[i] : "(null)");
         } else if (property_keys[i] && strcmp(property_keys[i], "TRUSTED_PLATFORM_ASSEMBLIES") == 0) {
             found_tpa = 1;
             if (!alloc_tpa) {
-                static const char *const allowlist[] = BH_CORECLR_TPA_ALLOWLIST;
-                alloc_tpa = bh_coreclr_filter_tpa(property_values[i], allowlist, sizeof(allowlist) / sizeof(allowlist[0]), '/', ':', BH_CASE_INSENSITIVE_PATHS);
+                alloc_tpa = bh_coreclr_build_tpa(
+                    property_values[i],
+                    g_cfg.coreclr_tpa_allowlist,
+                    g_target_path,
+                    '/',
+                    ':',
+                    BH_CASE_INSENSITIVE_PATHS
+                );
                 if (alloc_tpa) {
                     v2[i] = alloc_tpa;
                 }
@@ -520,7 +366,6 @@ static int bh_hooked_coreclr_initialize(
     }
 
     int rc = g_real_coreclr_init(exe_path, app_domain_friendly_name, property_count, property_keys, v2, host_handle, domain_id);
-    free(alloc_app_paths);
     free(alloc_tpa);
     free((void *)v2);
 

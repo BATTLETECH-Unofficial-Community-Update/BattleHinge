@@ -21,37 +21,6 @@ static void check(const char *name, int cond)
     }
 }
 
-/* Mock filesystem table for deterministic path-rewriting tests */
-static const char *g_mock_paths[16];
-static int g_mock_count;
-
-static void reset_mock_paths(void)
-{
-    g_mock_count = 0;
-}
-
-static void add_mock_path(const char *p)
-{
-    if (g_mock_count < 16) {
-        g_mock_paths[g_mock_count++] = p;
-    }
-}
-
-static int mock_exists(const char *p)
-{
-    for (int i = 0; i < g_mock_count; i++) {
-        if (bh_strcasecmp(g_mock_paths[i], p) == 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static void legacy_path_resolver(const char *raw, char *out, size_t out_cap)
-{
-    snprintf(out, out_cap, "/legacy/%s", raw);
-}
-
 /* Mock Mono API */
 static int g_mono_parse_called;
 static int g_mono_debug_called;
@@ -174,30 +143,20 @@ static bh_mono_object *mock_runtime_invoke(bh_mono_method *m, void *obj, void **
 int main(void)
 {
     const char *tmp_ini = "bh_test_doorstop.ini";
-    const char *tmp_bin = "bh_test_player.bin";
     const char *tmp_log = "bh_test.log";
     bh_log_init(tmp_log);
 
-    /* 1. INI parsing (UTF-8 BOM + CRLF + comments + [AssemblyPaths]) */
+    /* INI parsing (BOM + CRLF + comments; old path sections are ignored). */
     FILE *f = fopen(tmp_ini, "wb");
     if (f) {
         const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
         fwrite(bom, 1, 3, f);
         fprintf(f, "[General]\r\nenabled=true\r\ntarget_assembly=Mods\\ModTek\\lib\\ModTek.Preloader.dll\r\n");
-        fprintf(f, "[AssemblyPaths]\r\n");
-        fprintf(f, "# per-version overrides\r\n");
-        fprintf(f, "2018.override = Mods/ModTek/lib/u2018, Mods/ModTek/lib\r\n");
-        fprintf(f, "2018.fallback = Mods/ModTek/lib/u2018/fallback\r\n");
-        fprintf(f, "2018.4.override = Mods/ModTek/lib/2018.4, Mods/ModTek/lib\r\n");
-        fprintf(f, "2018.4.2f1.override = Mods/ModTek/lib/2018.4.2f1, Mods/ModTek/lib/2018, Mods/ModTek/lib\r\n");
-        fprintf(f, "6000.override = Mods/ModTek/lib/u6, Mods/ModTek/lib\r\n");
-        fprintf(f, "6000.fallback =\r\n");
-        fprintf(f, "7000.override = Mods/ModTek/lib/u7, Mods/ModTek/lib\r\n");
-        fprintf(f, "7000.fallback =\r\n");
-        fprintf(f, "# comment\r\n[UnityMono]\r\ndebug_enabled=true\r\ndebug_address=127.0.0.1:55559\r\ndebug_suspend=false\r\n");
+        fprintf(f, "[AssemblyPaths]\r\n2018.override = Mods/ModTek/lib/u2018\r\n");
+        fprintf(f, "[UnityMono]\r\ndebug_enabled=true\r\ndebug_address=127.0.0.1:55559\r\ndebug_suspend=false\r\n");
+        fprintf(f, "[CoreCLR]\r\ntpa_allowlist=Custom.Core.dll, Custom.*\r\n");
         fclose(f);
     }
-
     bh_config cfg;
     check("config-load-ok", bh_config_load(tmp_ini, &cfg) == 1);
     check("config-enabled-true", cfg.enabled == 1);
@@ -205,7 +164,7 @@ int main(void)
     check("config-mono-debug-on", cfg.mono_debug_enabled == 1);
     check("config-mono-debug-addr", strcmp(cfg.mono_debug_address, "127.0.0.1:55559") == 0);
     check("config-mono-debug-suspend", cfg.mono_debug_suspend == 0);
-    check("config-assembly-rule-count", cfg.assembly_path_rule_count == 8);
+    check("config-coreclr-tpa-allowlist", strcmp(cfg.coreclr_tpa_allowlist, "Custom.Core.dll, Custom.*") == 0);
 
     bh_config missing_cfg;
     check(
@@ -214,264 +173,30 @@ int main(void)
         && missing_cfg.enabled == 1
         && missing_cfg.target_assembly[0] == '\0'
         && strcmp(missing_cfg.mono_debug_address, BH_DEFAULT_MONO_DEBUG_ADDRESS) == 0
-    );
-    bh_effective_paths custom_effective;
-    bh_resolve_effective_paths(&cfg, "2018.4.2f1", "/game", '/', ':', legacy_path_resolver, &custom_effective);
-    check(
-        "config-custom-path-resolver",
-        strcmp(custom_effective.override_paths, "/legacy/Mods/ModTek/lib/2018.4.2f1:/legacy/Mods/ModTek/lib/2018:/legacy/Mods/ModTek/lib") == 0
+        && missing_cfg.coreclr_tpa_allowlist[0] == '\0'
     );
 
-    /* 1b. AssemblyPaths specificity resolution */
-    char ap_val[BH_MAX_PATH_LIST];
-    check(
-        "assembly-paths-patch-override",
-        bh_config_resolve_assembly_paths(&cfg, "2018.4.2f1", "override", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib/2018.4.2f1, Mods/ModTek/lib/2018, Mods/ModTek/lib") == 0
-    );
-    check(
-        "assembly-paths-patch-fallback-inherits-major",
-        bh_config_resolve_assembly_paths(&cfg, "2018.4.2f1", "fallback", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib/u2018/fallback") == 0
-    );
-    check(
-        "assembly-paths-minor-override",
-        bh_config_resolve_assembly_paths(&cfg, "2018.4.9f1", "override", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib/2018.4, Mods/ModTek/lib") == 0
-    );
-    check(
-        "assembly-paths-major-override",
-        bh_config_resolve_assembly_paths(&cfg, "2018.3.14f1", "override", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib/u2018, Mods/ModTek/lib") == 0
-    );
-    check(
-        "assembly-paths-empty-fallback-present",
-        bh_config_resolve_assembly_paths(&cfg, "6000.6.12f1", "fallback", ap_val, sizeof(ap_val)) == 1
-        && ap_val[0] == '\0'
-    );
-    check(
-        "assembly-paths-unknown-version",
-        bh_config_resolve_assembly_paths(&cfg, "9999.0.0f1", "override", ap_val, sizeof(ap_val)) == 0
-    );
-
-    /* Unversioned defaults and per-mode precedence. */
-    f = fopen(tmp_ini, "wb");
-    if (f) {
-        fprintf(f, "[AssemblyPaths]\nOVERRIDE=old\noverride=Mods/ModTek/lib\n");
-        fprintf(f, "2018.fallback=Mods/ModTek/lib/u2018/facade/\n");
-        fprintf(f, "2019.override=version-specific\n7000.override=\n");
-        fprintf(f, "[UnityMono]\ndll_search_path_override=ignored\ndll_search_path_fallback=ignored-fallback\n");
-        fclose(f);
-    }
-    bh_config defaults_cfg;
-    check("assembly-paths-default-config-load", bh_config_load(tmp_ini, &defaults_cfg) == 1);
-    check("assembly-paths-default-case-and-duplicate", defaults_cfg.assembly_path_rule_count == 4);
-    check(
-        "assembly-paths-default-override",
-        bh_config_resolve_assembly_paths(&defaults_cfg, "2018.4.2f1", "override", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib") == 0
-    );
-    check(
-        "assembly-paths-versioned-fallback-with-default-override",
-        bh_config_resolve_assembly_paths(&defaults_cfg, "2018.4.2f1", "fallback", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib/u2018/facade/") == 0
-    );
-    check(
-        "assembly-paths-default-unknown-version",
-        bh_config_resolve_assembly_paths(&defaults_cfg, "9999.0.0f1", "override", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib") == 0
-    );
-    check(
-        "assembly-paths-default-null-version",
-        bh_config_resolve_assembly_paths(&defaults_cfg, NULL, "override", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib") == 0
-    );
-    check(
-        "assembly-paths-default-empty-version",
-        bh_config_resolve_assembly_paths(&defaults_cfg, "", "override", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "Mods/ModTek/lib") == 0
-    );
-    check(
-        "assembly-paths-versioned-override-wins",
-        bh_config_resolve_assembly_paths(&defaults_cfg, "2019.4.0f1", "override", ap_val, sizeof(ap_val)) == 1
-        && strcmp(ap_val, "version-specific") == 0
-    );
-    check(
-        "assembly-paths-versioned-empty-disables-default",
-        bh_config_resolve_assembly_paths(&defaults_cfg, "7000.0.0a1", "override", ap_val, sizeof(ap_val)) == 1
-        && ap_val[0] == '\0'
-    );
-    check(
-        "assembly-paths-no-default-for-other-mode",
-        bh_config_resolve_assembly_paths(&defaults_cfg, "6000.0.0f1", "fallback", ap_val, sizeof(ap_val)) == 0
-    );
-
-    bh_effective_paths effective;
-    bh_resolve_effective_paths(&defaults_cfg, "2018.4.2f1", "/game", '/', ':', NULL, &effective);
-    check(
-        "assembly-paths-default-effective",
-        effective.override_from_assembly_paths && effective.fallback_from_assembly_paths
-        && strcmp(effective.override_paths, "/game/Mods/ModTek/lib") == 0
-        && strcmp(effective.fallback_paths, "/game/Mods/ModTek/lib/u2018/facade") == 0
-    );
-    bh_resolve_effective_paths(&defaults_cfg, "6000.0.0f1", "/game", '/', ':', NULL, &effective);
-    check(
-        "assembly-paths-absent-rule-is-empty",
-        !effective.fallback_from_assembly_paths
-        && effective.override_from_assembly_paths
-        && strcmp(effective.override_paths, "/game/Mods/ModTek/lib") == 0
-        && effective.fallback_paths[0] == '\0'
-    );
-
-    f = fopen(tmp_ini, "wb");
-    if (f) {
-        fprintf(f, "[AssemblyPaths]\nfallback=\n[UnityMono]\ndll_search_path_fallback=ignored-fallback\n");
-        fclose(f);
-    }
-    check("assembly-paths-empty-default-config-load", bh_config_load(tmp_ini, &defaults_cfg) == 1);
-    bh_resolve_effective_paths(&defaults_cfg, NULL, "/game", '/', ':', NULL, &effective);
-    check(
-        "assembly-paths-empty-default-disables-fallback",
-        effective.fallback_from_assembly_paths && effective.fallback_paths[0] == '\0'
-    );
-
-    /* 1c. Unity version detection & path list resolution */
-    char det_ver[64];
-    const unsigned char buf_bare[] = "header\0" "2018.4.2f1" "\0footer";
-    check(
-        "detect-version-bare",
-        bh_detect_unity_version_buffer(buf_bare, sizeof(buf_bare), det_ver, sizeof(det_ver)) == 1
-        && strcmp(det_ver, "2018.4.2f1") == 0
-    );
-    const unsigned char buf_u6[] = "PrintSerializedFile\0" "2018.3.0a1" "\0...\0" "6000.6.12f1_ab2f669eaf9f" "\0";
-    check(
-        "detect-version-prefers-hash-over-2018.3.0a1",
-        bh_detect_unity_version_buffer(buf_u6, sizeof(buf_u6), det_ver, sizeof(det_ver)) == 2
-        && strcmp(det_ver, "6000.6.12f1") == 0
-    );
-    const unsigned char buf_invalid[] = "123.4.2f1 2018.4.2F1 2018.4.2";
-    check("detect-version-rejects-invalid", bh_detect_unity_version_buffer(buf_invalid, sizeof(buf_invalid), det_ver, sizeof(det_ver)) == 0);
-    const unsigned char buf_digit_boundary[] = "92018.4.2f1";
-    check(
-        "detect-version-digit-boundary",
-        bh_detect_unity_version_buffer(buf_digit_boundary, sizeof(buf_digit_boundary), det_ver, sizeof(det_ver)) == 1
-        && strcmp(det_ver, "92018.4.2f1") == 0
-    );
-
-    /* Streaming chunk-boundary test (>65536 bytes) */
-    FILE *bf = fopen(tmp_bin, "wb");
-    if (bf) {
-        unsigned char pad[4096];
-        memset(pad, 'X', sizeof(pad));
-        for (int b = 0; b < 16; b++) {
-            if (b == 0) {
-                memcpy(pad + 100, "2018.3.0a1", 10);
-            } else {
-                memset(pad + 100, 'X', 10);
-            }
-            if (b == 15) {
-                /* Offset 15*4096 + 4088 = 65528: straddles 65536 chunk boundary! */
-                memcpy(pad + 4088, "6000.6.1", 8);
-            }
-            fwrite(pad, 1, sizeof(pad), bf);
-        }
-        const char tail[] = "2f1_ab2f669eaf9f\0trailing";
-        fwrite(tail, 1, sizeof(tail), bf);
-        fclose(bf);
-    }
-    check(
-        "detect-version-file-chunk-straddle",
-        bh_detect_unity_version_file(tmp_bin, det_ver, sizeof(det_ver)) == 2
-        && strcmp(det_ver, "6000.6.12f1") == 0
-    );
-
-    char resolved_list[BH_MAX_PATH_LIST];
-    bh_resolve_path_list(" Mods/ModTek/lib/u2018/ , , Mods/ModTek/lib ", "C:\\Game", '\\', ';', NULL, resolved_list, sizeof(resolved_list));
-    check(
-        "resolve-path-list-win",
-        strcmp(resolved_list, "C:\\Game\\Mods\\ModTek\\lib\\u2018;C:\\Game\\Mods\\ModTek\\lib") == 0
-    );
-    bh_resolve_path_list("Mods/ModTek/lib/u6, Mods/ModTek/lib", "/opt/game", '/', ':', NULL, resolved_list, sizeof(resolved_list));
-    check(
-        "resolve-path-list-posix",
-        strcmp(resolved_list, "/opt/game/Mods/ModTek/lib/u6:/opt/game/Mods/ModTek/lib") == 0
-    );
-
-    /* Managed directory candidate selection (fixed order, both platform path styles). */
-    reset_mock_paths();
-    add_mock_path("C:\\Game\\Data\\Managed\\");
-    char managed_buf[BH_MAX_PATH];
-    check(
-        "managed-dir-select-win",
-        bh_select_managed_dir("C:\\Game", '\\', mock_exists, managed_buf, sizeof(managed_buf)) == 1
-        && strcmp(managed_buf, "C:\\Game\\Data\\Managed\\") == 0
-    );
-    reset_mock_paths();
-    add_mock_path("/game/Managed/");
-    add_mock_path("/game/Data/Managed/");
-    check(
-        "managed-dir-select-posix-prefers-managed",
-        bh_select_managed_dir("/game", '/', mock_exists, managed_buf, sizeof(managed_buf)) == 1
-        && strcmp(managed_buf, "/game/Managed/") == 0
-    );
-    reset_mock_paths();
-    add_mock_path("/game/Data/Managed/");
-    add_mock_path("/game/BattleTech_Data/Managed/");
-    check(
-        "managed-dir-select-posix-prefers-data",
-        bh_select_managed_dir("/game", '/', mock_exists, managed_buf, sizeof(managed_buf)) == 1
-        && strcmp(managed_buf, "/game/Data/Managed/") == 0
-    );
-    reset_mock_paths();
-    add_mock_path("/game/BattleTech_Data/Managed/");
-    check(
-        "managed-dir-default-includes-battletech-data",
-        bh_select_managed_dir("/game", '/', mock_exists, managed_buf, sizeof(managed_buf)) == 1
-        && strcmp(managed_buf, "/game/BattleTech_Data/Managed/") == 0
-    );
-    reset_mock_paths();
-    check(
-        "managed-dir-select-fallback-first",
-        bh_select_managed_dir("/game", '/', mock_exists, managed_buf, sizeof(managed_buf)) == 0
-        && strcmp(managed_buf, "/game/Managed/") == 0
-    );
-
-    /* 3. Mono path rewrite & jit_init invocation */
-    char *mono_path = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "C:\\Game\\Mods\\ModTek\\lib\\mono472", NULL, ';');
-    check("mono-assemblies-path-prepend", mono_path && strcmp(mono_path, "C:\\Game\\Mods\\ModTek\\lib\\mono472;C:\\Game\\BattleTech_Data\\Managed") == 0);
+    /* Mono path rewrite: singular target lib directory prepended to Unity's path. */
+    char *mono_path = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "C:\\Game\\Mods\\ModTek\\lib", ';');
+    check("mono-path-prepend", mono_path && strcmp(mono_path, "C:\\Game\\Mods\\ModTek\\lib;C:\\Game\\BattleTech_Data\\Managed") == 0);
     free(mono_path);
-
-    char *mono_path_fb = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "", "C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades", ';');
-    check("mono-assemblies-path-fallback-only", mono_path_fb && strcmp(mono_path_fb, "C:\\Game\\BattleTech_Data\\Managed;C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades") == 0);
-    free(mono_path_fb);
-
-    char *mono_path_both = bh_mono_rewrite_assemblies_path("C:\\Game\\BattleTech_Data\\Managed", "C:\\Game\\Mods\\ModTek\\lib\\mono472", "C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades", ';');
-    check("mono-assemblies-path-both", mono_path_both && strcmp(mono_path_both, "C:\\Game\\Mods\\ModTek\\lib\\mono472;C:\\Game\\BattleTech_Data\\Managed;C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades") == 0);
-    free(mono_path_both);
+    mono_path = bh_mono_rewrite_assemblies_path("", "C:\\Game\\Mods\\ModTek\\lib", ';');
+    check("mono-path-empty-base", mono_path && strcmp(mono_path, "C:\\Game\\Mods\\ModTek\\lib") == 0);
+    free(mono_path);
+    check("mono-path-empty-lib-noop", bh_mono_rewrite_assemblies_path("C:\\Managed", "", ';') == NULL);
 
     const char mono_ns_in[] = "C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0";
-    const char mono_ns_exp[] = "C:\\Game\\Mods\\ModTek\\lib\\mono472\0C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0";
-    char *mono_ns = bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "C:\\Game\\Mods\\ModTek\\lib\\mono472", NULL, ';');
-    check("mono-assemblies-path-null-sep-prepend", mono_ns && memcmp(mono_ns, mono_ns_exp, sizeof(mono_ns_exp)) == 0);
+    const char mono_ns_exp[] = "C:\\Game\\Mods\\ModTek\\lib\0C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0";
+    char *mono_ns = bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "C:\\Game\\Mods\\ModTek\\lib", ';');
+    check("mono-path-null-sep-prepend", mono_ns && memcmp(mono_ns, mono_ns_exp, sizeof(mono_ns_exp)) == 0);
     free(mono_ns);
+    const char mono_ns_empty_exp[] = "C:\\Game\\Mods\\ModTek\\lib\0\0";
+    mono_ns = bh_mono_rewrite_assemblies_path_null_sep("", "C:\\Game\\Mods\\ModTek\\lib", ';');
+    check("mono-path-null-sep-empty-base", mono_ns && memcmp(mono_ns, mono_ns_empty_exp, sizeof(mono_ns_empty_exp)) == 0);
+    free(mono_ns);
+    check("mono-path-null-sep-empty-lib-noop", bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "", ';') == NULL);
 
-    const char mono_ns_fb_exp[] = "C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades\0";
-    char *mono_ns_fb = bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "", "C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades", ';');
-    check("mono-assemblies-path-null-sep-fallback-only", mono_ns_fb && memcmp(mono_ns_fb, mono_ns_fb_exp, sizeof(mono_ns_fb_exp)) == 0);
-    free(mono_ns_fb);
-
-    const char mono_ns_both_exp[] = "C:\\Game\\Mods\\ModTek\\lib\\mono472\0C:\\Game\\BattleTech_Data\\Managed\0C:\\Game\\MonoBleedingEdge\0C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades\0";
-    char *mono_ns_both = bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "C:\\Game\\Mods\\ModTek\\lib\\mono472", "C:\\Game\\Mods\\ModTek\\lib\\mono472\\facades", ';');
-    check("mono-assemblies-path-null-sep-both", mono_ns_both && memcmp(mono_ns_both, mono_ns_both_exp, sizeof(mono_ns_both_exp)) == 0);
-    free(mono_ns_both);
-
-    const char mono_ns_empty_exp[] = "C:\\Game\\Mods\\ModTek\\lib\\mono472\0";
-    char *mono_ns_empty = bh_mono_rewrite_assemblies_path_null_sep("", "C:\\Game\\Mods\\ModTek\\lib\\mono472", NULL, ';');
-    check("mono-assemblies-path-null-sep-empty", mono_ns_empty && memcmp(mono_ns_empty, mono_ns_empty_exp, sizeof(mono_ns_empty_exp)) == 0);
-    free(mono_ns_empty);
-
-    check("mono-assemblies-path-null-sep-noop", bh_mono_rewrite_assemblies_path_null_sep(mono_ns_in, "", "", ';') == NULL);
-
+    /* Mono jit_init invocation */
     bh_mono_api api;
     memset(&api, 0, sizeof(api));
     api.jit_init_version = mock_jit_init_version;
@@ -509,65 +234,47 @@ int main(void)
     void *dom2 = bh_mono_on_jit_init(&api, &cfg, "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll", "C:\\Game\\BattleTech.exe", "Child Domain", "v4.0.30319");
     check("mono-oneshot-bootstrap-guard", dom2 == g_mono_domain_buf && g_mono_jit_called == 2 && g_mono_invoke_called == 1);
 
-    /* 4. CoreCLR APP_PATHS and TPA filtering. */
-    const char *core_ovr = "C:\\Game\\Mods\\ModTek\\lib\\u7;C:\\Game\\Mods\\ModTek\\lib";
-    const char *core_fb = "C:\\Game\\Mods\\ModTek\\lib\\u7\\fallback";
-    char *app_paths = bh_coreclr_rewrite_app_paths("C:\\Game\\Managed", core_ovr, core_fb, "C:\\Game\\Mods\\ModTek\\lib", ';', 1);
+    /* CoreCLR minimal bootstrap TPA */
+    const char *framework_allowlist = "System.Private.CoreLib.dll, netstandard.dll, mscorlib.dll, System.*, Microsoft.*";
+    char *tpa = bh_coreclr_build_tpa(
+        "C:\\fake\\NotSystem.Private.CoreLib.dll;C:/Runtime/sYsTeM.pRiVaTe.CoReLiB.DlL;C:\\game\\Assembly-CSharp.dll;C:\\other\\System.Linq.dll;C:\\rt\\netstandard.dll;",
+        framework_allowlist,
+        "C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll", '\\', ';', 1);
     check(
-        "coreclr-app-paths-order-no-dup-target",
-        app_paths && strcmp(
-            app_paths,
-            "C:\\Game\\Mods\\ModTek\\lib\\u7;C:\\Game\\Mods\\ModTek\\lib;C:\\Game\\Managed;C:\\Game\\Mods\\ModTek\\lib\\u7\\fallback"
-        ) == 0
+        "coreclr-tpa-win-framework-and-target",
+        tpa && strcmp(tpa, "C:/Runtime/sYsTeM.pRiVaTe.CoReLiB.DlL;C:\\other\\System.Linq.dll;C:\\rt\\netstandard.dll;C:\\Game\\Mods\\ModTek\\lib\\ModTek.Preloader.dll") == 0
     );
-    free(app_paths);
+    free(tpa);
 
-    char *app_paths_with_target = bh_coreclr_rewrite_app_paths("C:\\Game\\Managed", "C:\\Game\\Mods\\ModTek\\lib\\u7", "", "C:\\Game\\Mods\\ModTek\\lib", ';', 1);
+    tpa = bh_coreclr_build_tpa(
+        ":/runtime/System.Private.CoreLib.dll:/runtime/system.linq.dll:/game/Assembly-CSharp.dll:/runtime/System.Text.RegularExpressions.dll",
+        framework_allowlist,
+        "/game/Mods/ModTek/lib/ModTek.Preloader.dll", '/', ':', 0);
     check(
-        "coreclr-app-paths-appends-missing-target",
-        app_paths_with_target && strcmp(
-            app_paths_with_target,
-            "C:\\Game\\Mods\\ModTek\\lib\\u7;C:\\Game\\Managed;C:\\Game\\Mods\\ModTek\\lib"
-        ) == 0
+        "coreclr-tpa-posix-case-sensitive",
+        tpa && strcmp(tpa, "/runtime/System.Private.CoreLib.dll:/runtime/System.Text.RegularExpressions.dll:/game/Mods/ModTek/lib/ModTek.Preloader.dll") == 0
     );
-    free(app_paths_with_target);
+    free(tpa);
 
-    const char *const allowlist[] = { "System.Private.CoreLib.dll", "Additional.dll" };
-    size_t allowlist_count = sizeof(allowlist) / sizeof(allowlist[0]);
-    char *tpa_out = bh_coreclr_filter_tpa(
-        "C:\\fake\\NotSystem.Private.CoreLib.dll;C:/Runtime/sYsTeM.pRiVaTe.CoReLiB.DlL;C:\\other\\Additional.dll;C:\\other\\System.Private.CoreLib.dll",
-        allowlist, allowlist_count, '\\', ';', 1);
-    check("coreclr-tpa-win-exact-filenames-case-insensitive", tpa_out && strcmp(tpa_out, "C:/Runtime/sYsTeM.pRiVaTe.CoReLiB.DlL;C:\\other\\Additional.dll;C:\\other\\System.Private.CoreLib.dll") == 0);
-    free(tpa_out);
-    tpa_out = bh_coreclr_filter_tpa(
-        ":/wrong/system.private.corelib.dll:/first/System.Private.CoreLib.dll:/second/System.Private.CoreLib.dll:",
-        allowlist, allowlist_count, '/', ':', 0);
-    check("coreclr-tpa-posix-exact-case", tpa_out && strcmp(tpa_out, "/first/System.Private.CoreLib.dll:/second/System.Private.CoreLib.dll") == 0);
-    free(tpa_out);
-    tpa_out = bh_coreclr_filter_tpa("System.Private.CoreLib.dll:/other.dll", allowlist, allowlist_count, '/', ':', 0);
-    check("coreclr-tpa-corelib-first-bare-entry", tpa_out && strcmp(tpa_out, "System.Private.CoreLib.dll") == 0);
-    free(tpa_out);
-    tpa_out = bh_coreclr_filter_tpa("/other.dll:/last/System.Private.CoreLib.dll", allowlist, allowlist_count, '/', ':', 0);
-    check("coreclr-tpa-corelib-last", tpa_out && strcmp(tpa_out, "/last/System.Private.CoreLib.dll") == 0);
-    free(tpa_out);
-    tpa_out = bh_coreclr_filter_tpa("/dir/System.Private.CoreLib.dll.extra:/dir/system.private.corelib.dll", allowlist, allowlist_count, '/', ':', 0);
-    check("coreclr-tpa-missing-no-partial-or-wrong-case-match", tpa_out && !tpa_out[0]);
-    free(tpa_out);
-    tpa_out = bh_coreclr_filter_tpa("", allowlist, allowlist_count, '/', ':', 0);
-    check("coreclr-tpa-empty", tpa_out && !tpa_out[0]);
-    free(tpa_out);
-    tpa_out = bh_coreclr_filter_tpa(NULL, allowlist, allowlist_count, '/', ':', 0);
-    check("coreclr-tpa-null", tpa_out == NULL);
-    free(tpa_out);
+    tpa = bh_coreclr_build_tpa(
+        "/rt/System.Runtime.dll:/game/Other.dll",
+        framework_allowlist,
+        "/rt/System.Runtime.dll", '/', ':', 0);
+    check("coreclr-tpa-no-duplicate-target", tpa && strcmp(tpa, "/rt/System.Runtime.dll") == 0);
+    free(tpa);
 
-    tpa_out = bh_coreclr_filter_tpa("/dir/Additional.dll:/dir/Other.dll", NULL, 0, '/', ':', 0);
-    check("coreclr-tpa-empty-allowlist", tpa_out && !tpa_out[0]);
-    free(tpa_out);
+    tpa = bh_coreclr_build_tpa("/game/Other.dll", framework_allowlist, "/game/Mods/ModTek/lib/ModTek.Preloader.dll", '/', ':', 0);
+    check("coreclr-tpa-target-only-when-none-allowed", tpa && strcmp(tpa, "/game/Mods/ModTek/lib/ModTek.Preloader.dll") == 0);
+    free(tpa);
+
+    check("coreclr-tpa-null", bh_coreclr_build_tpa(NULL, framework_allowlist, "/target.dll", '/', ':', 0) == NULL);
+    tpa = bh_coreclr_build_tpa("/game/Assembly-CSharp.dll:/game/Custom.Core.dll:/game/Custom.Lib.dll", "Custom.*", "/game/Target.dll", '/', ':', 0);
+    check("coreclr-tpa-configurable-allowlist", tpa && strcmp(tpa, "/game/Custom.Core.dll:/game/Custom.Lib.dll:/game/Target.dll") == 0);
+    free(tpa);
 
     remove(tmp_ini);
-    remove(tmp_bin);
     remove(tmp_log);
 
-    printf("RESULT %s (%d failures)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures);
-    return g_failures == 0 ? 0 : 1;
+    printf("%s\n", g_failures ? "CORE TESTS FAILED" : "CORE TESTS PASSED");
+    return g_failures ? 1 : 0;
 }

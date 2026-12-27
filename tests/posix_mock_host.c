@@ -94,15 +94,7 @@ int main(int argc, char **argv)
 
         const bh_mock_state *st = p_get_state();
         char expected_paths[4096];
-        snprintf(
-            expected_paths,
-            sizeof(expected_paths),
-            "%s/Mods/ModTek/lib/u2018:%s/Mods/ModTek/lib:%s/Managed:/orig/Other:%s/Mods/ModTek/lib/u2018/fallback",
-            game_dir,
-            game_dir,
-            game_dir,
-            game_dir
-        );
+        snprintf(expected_paths, sizeof(expected_paths), "%s/Mods/ModTek/lib:%s/Managed:/orig/Other", game_dir, game_dir);
         char expected_target[1024];
         snprintf(expected_target, sizeof(expected_target), "%s/Mods/ModTek/lib/ModTek.Preloader.dll", game_dir);
 
@@ -123,11 +115,7 @@ int main(int argc, char **argv)
         failures += expect_true(st->debug_format == 1, "debug_format != 1");
         failures += expect_true(strstr(st->debug_opt, "address=127.0.0.1:55555,suspend=n") != NULL, "debug_opt mismatch");
     } else if (strcmp(mode, "coreclr") == 0) {
-        /* Where the player keeps Managed: "Data/Managed" lays out a macOS app's Contents/Resources. */
-        const char *md = getenv("MOCK_MANAGED_DIR");
-        if (!md || !md[0]) {
-            md = "Managed";
-        }
+        const char *md = "Managed";
         char managed_asm[1024];
         char managed_bcl[1024];
         char orig_app[1024];
@@ -152,19 +140,15 @@ int main(int argc, char **argv)
         failures += expect_true(rc == 0, "coreclr_initialize failed");
 
         const bh_mock_state *st = p_get_state();
-        char expected_app[4096];
         char expected_tpa[4096];
-        snprintf(
-            expected_app,
-            sizeof(expected_app),
-            "%s/Mods/ModTek/lib/u7:%s/Mods/ModTek/lib:%s/%s", game_dir, game_dir, game_dir, md);
         snprintf(
             expected_tpa,
             sizeof(expected_tpa),
-            "%s/runtime/System.Private.CoreLib.dll", game_dir);
+            "%s/runtime/System.Private.CoreLib.dll:%s/%s/System.Runtime.dll:%s/Mods/ModTek/lib/ModTek.Preloader.dll",
+            game_dir, game_dir, md, game_dir);
 
         failures += expect_true(st->coreclr_start_calls == 1, "coreclr_start_calls != 1");
-        failures += expect_true(strcmp(st->app_paths, expected_app) == 0, "APP_PATHS rewrite mismatch");
+        failures += expect_streq(st->app_paths, "", "APP_PATHS should be empty");
         failures += expect_true(strcmp(st->tpa, expected_tpa) == 0, "TPA rewrite mismatch");
         failures += expect_true(getenv("BH_ASSEMBLY_SEARCH_PATHS") == NULL, "coreclr published BH_ASSEMBLY_SEARCH_PATHS");
         failures += expect_true(strcmp(st->delegate_assembly, "ModTek.Preloader") == 0, "delegate_assembly mismatch");
@@ -199,15 +183,15 @@ int main(int argc, char **argv)
         unsigned int domain = 0;
         int rc = p_coreclr_init("/fake/BattleTech", "BattleTech", 2, keys, vals, &host, &domain);
         failures += expect_true(rc == 0, "coreclr_initialize failed");
+        char expected_target[1024];
+        snprintf(expected_target, sizeof(expected_target), "%s/Mods/ModTek/lib/ModTek.Preloader.dll", game_dir);
         if (!absent) {
-            char expected_app[4096];
-            snprintf(expected_app, sizeof(expected_app), "%s/Mods/ModTek/lib/u7:%s/Mods/ModTek/lib", game_dir, game_dir);
-            failures += expect_streq(p_get_state()->app_paths, expected_app, "APP_PATHS rewrite mismatch");
+            failures += expect_streq(p_get_state()->app_paths, "", "APP_PATHS should be empty");
         } else {
             failures += expect_streq(p_get_state()->app_paths, "", "absent APP_PATHS was added");
         }
-        if (missing) {
-            failures += expect_streq(p_get_state()->tpa, "", "missing allowlisted TPA entry was not filtered");
+        if (missing || strcmp(mode, "coreclr-empty") == 0) {
+            failures += expect_streq(p_get_state()->tpa, expected_target, "TPA should contain only target");
         }
     } else if (strcmp(mode, "disabled") == 0) {
         char managed_asm[1024];
